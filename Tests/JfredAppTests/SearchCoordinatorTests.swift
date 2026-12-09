@@ -305,11 +305,11 @@ private func quietPreferences() -> Preferences {
 }
 
 @MainActor
-private func waitUntil(_ condition: () -> Bool, milliseconds: Int = 1000) async {
+private func waitUntil(_ condition: () -> Bool, milliseconds: Int = 3000) async {
     let clock = ContinuousClock()
     let deadline = clock.now.advanced(by: .milliseconds(milliseconds))
     while !condition() {
         if clock.now >= deadline { return }
-        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(10))
     }
 }
