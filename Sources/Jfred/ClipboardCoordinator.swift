@@ -142,6 +142,8 @@ final class ClipboardCoordinator {
     @ObservationIgnored var onClipsEdited: (() -> Void)?
     /// Latest image read, write or delete. Tests await this instead of sleeping.
     @ObservationIgnored private(set) var imageIO: Task<Void, Never>?
+    /// Image directory swept for orphans. Nil uses the local ClipImages folder.
+    @ObservationIgnored var clipImagesRoot: URL?
 
     init(
         imageStore: any ClipboardImageStoring = ClipboardImageStore.shared,
@@ -165,6 +167,7 @@ final class ClipboardCoordinator {
     /// Load path. Does not schedule a save.
     func replaceLoadedClips(_ clips: [ClipItem]) {
         self.clips = clips
+        sweepOrphanImages()
     }
 
     func recentTextHistory(limit: Int = 20) -> [String] {
@@ -273,8 +276,9 @@ final class ClipboardCoordinator {
     }
 
     func prune(preferences: Preferences, now: Date? = nil) {
-        guard !clips.isEmpty else { return }
         let stamp = now ?? clock()
+        sweepOrphanImages(now: stamp)
+        guard !clips.isEmpty else { return }
         var removed: [ClipItem] = []
         clips.removeAll { clip in
             let label = ClipboardRetention.label(forKind: clip.kind ?? "text", preferences: preferences)
@@ -392,6 +396,27 @@ final class ClipboardCoordinator {
                 guard let self else { return }
                 self.remember(clip, limit: limit)
             }
+        }
+    }
+
+    /// Removes ClipImages files no live clip references. Files touched in the last `grace` seconds stay.
+    func sweepOrphanImages(now: Date? = nil, grace: TimeInterval = 60) {
+        let root = clipImagesRoot ?? SupportPaths.clipImagesDirectory()
+        let stamp = now ?? clock()
+        let referenced = Set(clips.compactMap { clip -> String? in
+            guard let file = clip.imageFile?.trimmingCharacters(in: .whitespacesAndNewlines), !file.isEmpty else { return nil }
+            return (file as NSString).lastPathComponent
+        })
+        let fm = FileManager.default
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey]
+        guard let files = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]) else { return }
+        for file in files {
+            let values = try? file.resourceValues(forKeys: keys)
+            if values?.isRegularFile == false { continue }
+            if referenced.contains(file.lastPathComponent) { continue }
+            guard let modified = values?.contentModificationDate else { continue }
+            if stamp.timeIntervalSince(modified) < grace { continue }
+            try? fm.removeItem(at: file)
         }
     }
 

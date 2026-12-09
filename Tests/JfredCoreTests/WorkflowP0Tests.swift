@@ -108,6 +108,22 @@ struct WorkflowP0Tests {
         let state = await engine.run(invocation: invocation, allWorkflows: [source, target])
         #expect(state.effects == [.copy("hello source")])
 
+        let dropped = WorkflowObject(kind: .externalTrigger, config: [
+            "workflowid": .string("com.example.target"),
+            "triggerid": .string("run-it"),
+            "passinputasargument": .boolean(false),
+        ])
+        let dropping = Workflow(
+            name: "Source", author: "Tester", symbol: "bolt", tint: "561D7E",
+            enabled: true, builtin: nil, objects: [sourceTrigger, dropped],
+            connections: [WorkflowConnection(source: sourceTrigger.id, destination: dropped.id)],
+            bundleID: "com.example.source", variables: ["from": "source"]
+        )
+        let droppingEngine = WorkflowEngine(workflow: dropping, runner: P0Runner())
+        let droppedInvocation = WorkflowInvocation(workflowID: dropping.id, inputID: sourceTrigger.id, keyword: "go", argument: "hello", variables: ["from": "source"])
+        let droppedState = await droppingEngine.run(invocation: droppedInvocation, allWorkflows: [dropping, target])
+        #expect(droppedState.effects == [.copy(" source")])
+
         let loopCall = WorkflowObject(kind: .externalTrigger, config: [
             "workflowid": .string("com.example.loop"),
             "triggerid": .string("again"),
@@ -242,6 +258,33 @@ struct WorkflowP0Tests {
         #expect(fallback.count == 1)
         #expect(fallback[0].hotkeyConfig?.keyCode == 40)
         #expect(fallback[0].hotkeyConfig?.cocoaModifiers == Hotkey.shift)
+    }
+
+    @Test func relatedAppPathMatchesTheBundlesIdentifier() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("jfred-related-app-\(UUID().uuidString)", isDirectory: true)
+        let app = root.appendingPathComponent("Sample.app")
+        let contents = app.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let plist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+        <key>CFBundleIdentifier</key><string>com.example.sample</string>
+        <key>CFBundleName</key><string>Sample</string>
+        </dict></plist>
+        """
+        try Data(plist.utf8).write(to: contents.appendingPathComponent("Info.plist"))
+        let hotkey = WorkflowHotkeyConfig(config: [
+            "relatedApps": .array([.string(app.path)]),
+            "relatedAppsMode": .integer(0),
+        ])
+        #expect(hotkey.relatedApps == [app.path])
+        #expect(WorkflowEngine.matches(frontmostBundleID: "com.example.sample", relatedApps: hotkey.relatedApps, mode: 0))
+        #expect(WorkflowEngine.matches(frontmostBundleID: "COM.EXAMPLE.SAMPLE", relatedApps: hotkey.relatedApps, mode: 0))
+        #expect(!WorkflowEngine.matches(frontmostBundleID: "com.example.other", relatedApps: hotkey.relatedApps, mode: 0))
+        #expect(WorkflowEngine.matches(frontmostBundleID: "Sample", relatedApps: hotkey.relatedApps, mode: 0))
+        #expect(WorkflowEngine.matches(frontmostBundleID: "com.apple.Safari", relatedApps: ["com.apple.Safari"], mode: 0))
     }
 
     @Test func universalActionFiltering() {

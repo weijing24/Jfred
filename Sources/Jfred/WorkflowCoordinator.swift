@@ -56,6 +56,8 @@ final class WorkflowCoordinator {
     var activeWorkflowView: WorkflowViewPresentation?
     var workflowGridFilter = ""
     var workflowGridSelection = 0
+    /// Width of the grid view. Up/Down stepping uses the same column count as the grid.
+    var workflowGridWidth: CGFloat = 0
     var workflowImageScale: Double = 1
     var workflowImageOffsetWidth: Double = 0
     var workflowImageOffsetHeight: Double = 0
@@ -551,7 +553,7 @@ final class WorkflowCoordinator {
         }
     }
 
-    private static func workflowModifier(_ flags: NSEvent.ModifierFlags) -> WorkflowModifier {
+    static func workflowModifier(_ flags: NSEvent.ModifierFlags) -> WorkflowModifier {
         var raw = 0
         if flags.contains(.command) { raw |= WorkflowModifier.command.rawValue }
         if flags.contains(.option) { raw |= WorkflowModifier.option.rawValue }

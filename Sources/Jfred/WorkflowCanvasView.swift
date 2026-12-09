@@ -122,7 +122,7 @@ struct WorkflowCanvasView: View {
                 connectionLayer(connection)
             }
             if let linkDrag, let source = workflow?.object(id: linkDrag.source) {
-                curve(from: outputCenter(source), to: linkDrag.point)
+                curve(from: outputCenter(source, sourceOutputUID: linkDrag.sourceOutputUID), to: linkDrag.point)
                     .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [6, 4]))
                     .allowsHitTesting(false)
             }
@@ -131,7 +131,9 @@ struct WorkflowCanvasView: View {
             }
             ForEach(workflow?.objects ?? []) { object in
                 inputPort(object)
-                outputPort(object)
+            }
+            ForEach(canvasOutputPorts()) { port in
+                outputPort(port)
             }
             if let marquee {
                 Rectangle()
@@ -283,27 +285,48 @@ struct WorkflowCanvasView: View {
 
     private func inputPort(_ object: WorkflowObject) -> some View {
         let valid = linkDrag.map { drag in
-            WorkflowCanvasLogic.connectionIssue(source: drag.source, destination: object.id, existing: workflow?.connections ?? []) == nil
+            WorkflowCanvasLogic.connectionIssue(
+                source: drag.source,
+                destination: object.id,
+                sourceOutputUID: storedOutputUID(drag.sourceOutputUID),
+                existing: workflow?.connections ?? []
+            ) == nil
         } ?? false
-        let hot = valid && nearestTarget(to: linkDrag?.point ?? .zero, source: linkDrag?.source ?? object.id) == object.id
+        let hot = valid && nearestTarget(to: linkDrag?.point ?? .zero, source: linkDrag?.source ?? object.id, sourceOutputUID: linkDrag?.sourceOutputUID) == object.id
         return portCircle(valid: valid, hot: hot)
             .position(inputCenter(object))
             .allowsHitTesting(false)
     }
 
-    private func outputPort(_ object: WorkflowObject) -> some View {
-        portCircle(valid: false, hot: linkDrag?.source == object.id)
-            .position(outputCenter(object))
+    private func outputPort(_ port: CanvasOutputPort) -> some View {
+        guard let object = workflow?.object(id: port.objectID) else { return AnyView(EmptyView()) }
+        let center = outputCenter(object, sourceOutputUID: port.sourceOutputUID)
+        let hot = linkDrag?.source == object.id && linkDrag?.sourceOutputUID == port.sourceOutputUID
+        return AnyView(
+            ZStack {
+                portCircle(valid: false, hot: hot)
+                if !port.label.isEmpty {
+                    Text(port.label)
+                        .font(.system(size: max(7, 8 * viewport.scale), weight: .medium))
+                        .foregroundStyle(Color(hex: 0x333333))
+                        .lineLimit(1)
+                        .frame(width: 52, alignment: .trailing)
+                        .offset(x: -38)
+                        .allowsHitTesting(false)
+                }
+            }
+            .position(center)
             .highPriorityGesture(
                 DragGesture(minimumDistance: 2, coordinateSpace: .named("workflow-canvas"))
                     .onChanged { value in
                         linkStatus = ""
-                        linkDrag = LinkDrag(source: object.id, point: value.location)
+                        linkDrag = LinkDrag(source: object.id, sourceOutputUID: port.sourceOutputUID, point: value.location)
                     }
                     .onEnded { value in
-                        finishLink(from: object.id, at: value.location)
+                        finishLink(from: object.id, sourceOutputUID: port.sourceOutputUID, at: value.location)
                     }
             )
+        )
     }
 
     private func portCircle(valid: Bool, hot: Bool) -> some View {
@@ -410,15 +433,24 @@ struct WorkflowCanvasView: View {
             }
     }
 
-    private func finishLink(from source: UUID, at point: CGPoint) {
+    private func finishLink(from source: UUID, sourceOutputUID: String?, at point: CGPoint) {
         defer { linkDrag = nil }
-        guard let destination = nearestTarget(to: point, source: source) else { return }
+        guard let destination = nearestTarget(to: point, source: source, sourceOutputUID: sourceOutputUID) else { return }
+        if let branch = storedOutputUID(sourceOutputUID) {
+            if source == destination {
+                linkStatus = "Objects cannot connect to themselves"
+                return
+            }
+            model.setWorkflowBranchDestination(source: source, sourceOutputUID: branch, destination: destination)
+            linkStatus = ""
+            return
+        }
         let existing = workflow?.connections ?? []
-        if let issue = WorkflowCanvasLogic.connectionIssue(source: source, destination: destination, existing: existing) {
+        if let issue = WorkflowCanvasLogic.connectionIssue(source: source, destination: destination, sourceOutputUID: nil, existing: existing) {
             linkStatus = issue == .selfLoop ? "Objects cannot connect to themselves" : "That connection already exists"
             return
         }
-        if model.connectWorkflowObject(source, to: destination) {
+        if model.connectWorkflowObject(source, to: destination, sourceOutputUID: nil) {
             linkStatus = ""
         }
     }
@@ -580,10 +612,18 @@ struct WorkflowCanvasView: View {
         return CGPoint(x: point.x, y: point.y)
     }
 
-    private func outputCenter(_ object: WorkflowObject) -> CGPoint {
+    private func outputCenter(_ object: WorkflowObject, sourceOutputUID: String? = nil) -> CGPoint {
         let size = nodeSize(object)
         let origin = viewOrigin(object)
-        return CGPoint(x: origin.x + size.width * viewport.scale, y: origin.y + size.height * viewport.scale / 2)
+        let x = origin.x + size.width * viewport.scale
+        let ports = WorkflowConditionalPorts.outputs(for: object)
+        guard object.kind == .conditional, !ports.isEmpty else {
+            return CGPoint(x: x, y: origin.y + size.height * viewport.scale / 2)
+        }
+        let needle = sourceOutputUID ?? ""
+        let index = ports.firstIndex { ($0.uid ?? "") == needle } ?? (ports.count - 1)
+        let y = origin.y + size.height * viewport.scale * (CGFloat(index) + 0.5) / CGFloat(ports.count)
+        return CGPoint(x: x, y: y)
     }
 
     private func inputCenter(_ object: WorkflowObject) -> CGPoint {
@@ -592,11 +632,12 @@ struct WorkflowCanvasView: View {
         return CGPoint(x: origin.x, y: origin.y + size.height * viewport.scale / 2)
     }
 
-    private func nearestTarget(to point: CGPoint, source: UUID) -> UUID? {
+    private func nearestTarget(to point: CGPoint, source: UUID, sourceOutputUID: String? = nil) -> UUID? {
         guard let workflow else { return nil }
         var best: (UUID, CGFloat)?
+        let output = storedOutputUID(sourceOutputUID)
         for object in workflow.objects {
-            guard WorkflowCanvasLogic.connectionIssue(source: source, destination: object.id, existing: workflow.connections) == nil else { continue }
+            guard WorkflowCanvasLogic.connectionIssue(source: source, destination: object.id, sourceOutputUID: output, existing: workflow.connections) == nil else { continue }
             let center = inputCenter(object)
             let distance = hypot(center.x - point.x, center.y - point.y)
             guard distance <= max(24, 22 * viewport.scale) else { continue }
@@ -610,7 +651,21 @@ struct WorkflowCanvasView: View {
     private func connectionEnds(_ connection: WorkflowConnection) -> (start: CGPoint, end: CGPoint)? {
         guard let source = workflow?.object(id: connection.source),
               let destination = workflow?.object(id: connection.destination) else { return nil }
-        return (outputCenter(source), inputCenter(destination))
+        return (outputCenter(source, sourceOutputUID: connection.sourceOutputUID), inputCenter(destination))
+    }
+
+    private func canvasOutputPorts() -> [CanvasOutputPort] {
+        guard let workflow else { return [] }
+        return workflow.objects.flatMap { object in
+            WorkflowConditionalPorts.outputs(for: object).map { port in
+                CanvasOutputPort(objectID: object.id, sourceOutputUID: port.uid, label: port.label)
+            }
+        }
+    }
+
+    private func storedOutputUID(_ uid: String?) -> String? {
+        guard let uid, !uid.isEmpty else { return nil }
+        return uid
     }
 
     private func curve(from start: CGPoint, to end: CGPoint) -> Path {
@@ -686,7 +741,39 @@ private enum BackgroundDrag {
 
 private struct LinkDrag {
     var source: UUID
+    var sourceOutputUID: String?
     var point: CGPoint
+}
+
+struct WorkflowCanvasPort: Identifiable {
+    var uid: String?
+    var label: String
+    var id: String { uid ?? "default" }
+}
+
+enum WorkflowConditionalPorts {
+    static func outputs(for object: WorkflowObject) -> [WorkflowCanvasPort] {
+        guard object.kind == .conditional else {
+            return [WorkflowCanvasPort(uid: nil, label: "")]
+        }
+        var ports: [WorkflowCanvasPort] = []
+        for condition in object.config["conditions"]?.arrayValue ?? [] {
+            guard let bits = condition.objectValue else { continue }
+            let uid = bits[string: "uid"].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !uid.isEmpty else { continue }
+            let label = bits[string: "outputlabel"].trimmingCharacters(in: .whitespacesAndNewlines)
+            ports.append(WorkflowCanvasPort(uid: uid, label: label.isEmpty ? uid : label))
+        }
+        ports.append(WorkflowCanvasPort(uid: "", label: "else"))
+        return ports
+    }
+}
+
+private struct CanvasOutputPort: Identifiable {
+    var objectID: UUID
+    var sourceOutputUID: String?
+    var label: String
+    var id: String { "\(objectID.uuidString)|\(sourceOutputUID ?? "default")" }
 }
 
 @MainActor

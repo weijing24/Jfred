@@ -346,11 +346,18 @@ public final class StateWriter: @unchecked Sendable {
     /// The newest `state.json` contents handed over, for rewriting it when a
     /// split file fails or recovers.
     private var lastMain: DiskState?
+    /// Sync folder for the newest write. Isolated flushes must not treat this as the clips folder.
     private var lastDirectory: URL?
-    /// Clips and usage whose own file could not be written.
+    /// Local folder for SQLite and `usage.json`. Equal to `lastDirectory` for a non-isolated writer.
+    private var lastLocalDirectory: URL?
+    /// True when the newest write kept clipboard, knowledge and selections out of the sync folder.
+    private var lastIsolated = false
+    /// Local rows whose SQLite or split file could not be written.
     private var unwrittenClips: [ClipItem]?
+    private var unwrittenKnowledge: [String: String]?
+    private var unwrittenSelections: [String: SelectionStat]?
     private var unwrittenUsage: [UsageEvent]?
-    /// `state.json` on disk holds unwritten clips or usage.
+    /// `state.json` on disk still holds knowledge, selections, clips or usage that belong elsewhere.
     private var mainHoldsSplitData = false
 
     public init() {}
@@ -387,10 +394,18 @@ public final class StateWriter: @unchecked Sendable {
 
     /// Blocks until the write in progress and every submitted snapshot are on
     /// disk, and retries a split file that failed earlier.
+    /// An isolated writer retries SQLite and local `usage.json` only. It never
+    /// writes `clips.json` into the sync folder.
     public func flush() {
         queue.sync {
             drain()
-            if unwrittenClips != nil || unwrittenUsage != nil, let lastDirectory {
+            if lastIsolated {
+                let pending = unwrittenClips != nil || unwrittenKnowledge != nil || unwrittenSelections != nil
+                    || unwrittenUsage != nil || mainHoldsSplitData
+                if pending, let lastDirectory, let lastLocalDirectory {
+                    writeIsolated(Snapshot(), syncDirectory: lastDirectory, localDirectory: lastLocalDirectory)
+                }
+            } else if unwrittenClips != nil || unwrittenUsage != nil, let lastDirectory {
                 write(Snapshot(), to: lastDirectory)
             }
         }
@@ -429,6 +444,8 @@ public final class StateWriter: @unchecked Sendable {
     /// Clipboard rows, knowledge and selections stay in the local database.
     private func writeIsolated(_ snapshot: Snapshot, syncDirectory: URL, localDirectory: URL) {
         lastDirectory = syncDirectory
+        lastLocalDirectory = localDirectory
+        lastIsolated = true
         if let main = snapshot.main { lastMain = main }
         if let usage = snapshot.usage ?? unwrittenUsage {
             if writeSplit(.usage, UsageHistoryFile(usage: usage), named: StateFileName.usage, in: localDirectory) {
@@ -437,30 +454,73 @@ public final class StateWriter: @unchecked Sendable {
                 unwrittenUsage = usage
             }
         }
-        if let store = try? LocalSQLiteStore(directory: localDirectory) {
-            if let clips = snapshot.clips {
-                store.replaceClips(clips)
-            }
-            if let main = snapshot.main {
-                store.replaceKnowledge(main.knowledge)
-                store.replaceSelections(main.selections)
-            }
-            unwrittenClips = nil
-        } else if let clips = snapshot.clips {
-            unwrittenClips = clips
+        let clipsToWrite = snapshot.clips ?? unwrittenClips
+        let knowledgeToWrite: [String: String]?
+        let selectionsToWrite: [String: SelectionStat]?
+        if let main = snapshot.main {
+            knowledgeToWrite = main.knowledge
+            selectionsToWrite = main.selections
+        } else {
+            knowledgeToWrite = unwrittenKnowledge
+            selectionsToWrite = unwrittenSelections
         }
+
+        var clipsOK = clipsToWrite == nil
+        var knowledgeOK = knowledgeToWrite == nil
+        var selectionsOK = selectionsToWrite == nil
+        let opened: Bool
+        if let store = try? LocalSQLiteStore(directory: localDirectory) {
+            opened = true
+            if let clipsToWrite {
+                if store.replaceClips(clipsToWrite) {
+                    unwrittenClips = nil
+                    clipsOK = true
+                } else {
+                    unwrittenClips = clipsToWrite
+                }
+            }
+            if let knowledgeToWrite {
+                if store.replaceKnowledge(knowledgeToWrite) {
+                    unwrittenKnowledge = nil
+                    knowledgeOK = true
+                } else {
+                    unwrittenKnowledge = knowledgeToWrite
+                }
+            }
+            if let selectionsToWrite {
+                if store.replaceSelections(selectionsToWrite) {
+                    unwrittenSelections = nil
+                    selectionsOK = true
+                } else {
+                    unwrittenSelections = selectionsToWrite
+                }
+            }
+        } else {
+            opened = false
+            if let clipsToWrite { unwrittenClips = clipsToWrite }
+            if let knowledgeToWrite { unwrittenKnowledge = knowledgeToWrite }
+            if let selectionsToWrite { unwrittenSelections = selectionsToWrite }
+        }
+
+        // Knowledge and selections leave state.json only after every local SQLite
+        // write in this attempt succeeds. A failed open or replace keeps them.
+        let persisted = opened && clipsOK && knowledgeOK && selectionsOK
         guard snapshot.main != nil || mainHoldsSplitData, var main = lastMain else { return }
         main.clips = []
         main.usage = []
-        main.knowledge = [:]
-        main.selections = [:]
+        if persisted {
+            main.knowledge = [:]
+            main.selections = [:]
+        }
         if writeMain(main, to: syncDirectory) {
-            mainHoldsSplitData = false
+            mainHoldsSplitData = !persisted
         }
     }
 
     private func write(_ snapshot: Snapshot, to directory: URL) {
         lastDirectory = directory
+        lastLocalDirectory = directory
+        lastIsolated = false
         if let main = snapshot.main { lastMain = main }
         var rewriteMain = snapshot.main != nil
         // Split files first. A crash between the writes then leaves clips in

@@ -149,6 +149,96 @@ struct LocalSQLiteStoreTests {
         #expect(reopened.loadQueryWeights().isEmpty)
     }
 
+    @Test func replaceClipsReportsFailureAndMigrationSkipsTheMarker() throws {
+        let legacy = try makeDirectory()
+        let local = try makeDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: legacy)
+            try? FileManager.default.removeItem(at: local)
+        }
+        let clip = ClipItem(id: UUID(), text: "legacy-row", date: Date(timeIntervalSinceReferenceDate: 9), kind: "text")
+        try JSONEncoder().encode(ClipHistoryFile(clips: [clip])).write(to: legacy.appendingPathComponent(StateFileName.clips))
+        let store = try LocalSQLiteStore(directory: local)
+        let when = Date(timeIntervalSinceReferenceDate: 12)
+        #expect(store.replaceClips([ClipItem(text: "kept", date: when, kind: "text")]))
+        #expect(store.replaceKnowledge(["city": "Austin"]))
+        #expect(store.replaceSelections(["item": SelectionStat(count: 1, lastSelected: when)]))
+        #expect(store.upsertClip(ClipItem(text: "upserted", date: when, kind: "text")))
+        #expect(store.recordSelection(itemID: "item-2", stat: SelectionStat(count: 2, lastSelected: when)))
+        #expect(store.recordQueryWeight(query: "q", itemID: "item", stat: SelectionStat(count: 1, lastSelected: when)))
+
+        let database = local.appendingPathComponent(LocalSQLiteStore.fileName).path
+        try Self.runSQLite(database, """
+        CREATE TRIGGER fail_clip_insert BEFORE INSERT ON clips
+        BEGIN SELECT RAISE(ABORT, 'fail'); END;
+        """)
+        let blocked = ClipItem(text: "should-not-land", date: when.addingTimeInterval(1), kind: "text")
+        #expect(store.replaceClips([blocked]) == false)
+        #expect(store.upsertClip(blocked) == false)
+        #expect(store.loadClips().contains { $0.text == "should-not-land" } == false)
+        #expect(store.loadClips().contains { $0.text == "kept" })
+
+        let migrated = store.migrateLegacyIfNeeded(legacyDirectories: [legacy], stateSnapshot: nil)
+        #expect(!migrated)
+        let marker = try Self.runSQLite(database, "SELECT key FROM meta WHERE key LIKE 'migrated:clips:%';")
+        #expect(marker.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        #expect(store.loadClips().contains { $0.text == "legacy-row" } == false)
+
+        try Self.runSQLite(database, "DROP TRIGGER fail_clip_insert;")
+        let retried = store.migrateLegacyIfNeeded(legacyDirectories: [legacy], stateSnapshot: nil)
+        #expect(retried)
+        #expect(store.loadClips().contains { $0.text == "legacy-row" })
+        let written = try Self.runSQLite(database, "SELECT key FROM meta WHERE key LIKE 'migrated:clips:%';")
+        #expect(written.contains("migrated:clips:"))
+    }
+
+    @Test func corruptClipIDsStayStableAcrossLoads() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try LocalSQLiteStore(directory: directory)
+        let valid = UUID()
+        #expect(store.replaceClips([
+            ClipItem(id: valid, text: "valid", date: Date(timeIntervalSinceReferenceDate: 4), kind: "text")
+        ]))
+        let database = directory.appendingPathComponent(LocalSQLiteStore.fileName).path
+        try Self.runSQLite(database, """
+        INSERT INTO clips (id, text, date, kind, image_file, file_paths_json, html, rtf, image_type, source_path, source_name, ocr_text)
+        VALUES ('not-a-uuid', 'corrupt', 8, 'text', '', '[]', '', NULL, '', '', '', '');
+        """)
+        let first = store.loadClips()
+        let second = store.loadClips()
+        let corrupt = try #require(first.first { $0.text == "corrupt" })
+        let again = try #require(second.first { $0.text == "corrupt" })
+        #expect(corrupt.id == again.id)
+        #expect(corrupt.id != valid)
+        #expect(first.first { $0.text == "valid" }?.id == valid)
+        let reopened = try LocalSQLiteStore(directory: directory)
+        #expect(reopened.loadClips().first { $0.text == "corrupt" }?.id == corrupt.id)
+    }
+
+    @discardableResult
+    private static func runSQLite(_ path: String, _ sql: String) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        process.arguments = [path]
+        let input = Pipe()
+        let output = Pipe()
+        let errors = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = errors
+        try process.run()
+        // `.timeout` is a shell setting. `PRAGMA busy_timeout` would print 5000 on stdout.
+        input.fileHandleForWriting.write(Data(".timeout 5000\n\(sql)\n.quit\n".utf8))
+        try? input.fileHandleForWriting.close()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        let errorData = errors.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let errorText = String(decoding: errorData, as: UTF8.self)
+        #expect(process.terminationStatus == 0, "sqlite3 failed: \(errorText)")
+        return String(decoding: data, as: UTF8.self)
+    }
+
     @Test func missingOCRDecodesAsEmpty() throws {
         let json = #"{"date":1,"id":"00000000-0000-0000-0000-000000000001","text":"hi"}"#
         let clip = try JSONDecoder().decode(ClipItem.self, from: Data(json.utf8))

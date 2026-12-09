@@ -97,6 +97,7 @@ struct ClipboardCoordinatorTests {
         let board = MarkingPasteboard()
         let sounds = SoundDouble()
         let coordinator = ClipboardCoordinator(pasteboard: board, sounds: sounds, sampler: sampler)
+        coordinator.clipImagesRoot = isolatedClipImagesRoot()
         coordinator.clock = { start }
         var preferences = Preferences()
         preferences.clipboardFastAppendEnabled = true
@@ -143,6 +144,7 @@ struct ClipboardCoordinatorTests {
         await images.holdNextWrite()
         let sampler = SampleBoard()
         let coordinator = ClipboardCoordinator(imageStore: images, sampler: sampler)
+        coordinator.clipImagesRoot = isolatedClipImagesRoot()
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         coordinator.clock = { now }
         var preferences = Preferences()
@@ -198,8 +200,13 @@ struct ClipboardCoordinatorTests {
 @MainActor
 private func makeCoordinator(sampler: SampleBoard, now: Date) -> ClipboardCoordinator {
     let coordinator = ClipboardCoordinator(sampler: sampler)
+    coordinator.clipImagesRoot = isolatedClipImagesRoot()
     coordinator.clock = { now }
     return coordinator
+}
+
+private func isolatedClipImagesRoot() -> URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent("jfred-clip-images-\(UUID().uuidString)", isDirectory: true)
 }
 
 private func sample(

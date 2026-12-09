@@ -1045,8 +1045,28 @@ public struct WorkflowEngine: Sendable {
         let item = listed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !item.isEmpty, !frontmost.isEmpty else { return false }
         if item.caseInsensitiveCompare(frontmost) == .orderedSame { return true }
+        if let bundleID = bundleIdentifier(forAppPath: item),
+           bundleID.caseInsensitiveCompare(frontmost) == .orderedSame {
+            return true
+        }
         let name = URL(fileURLWithPath: item).deletingPathExtension().lastPathComponent
         return name.caseInsensitiveCompare(frontmost) == .orderedSame
+    }
+
+    /// Related Apps entries may be a bundle id or a path such as `/Applications/Mail.app`.
+    private static func bundleIdentifier(forAppPath entry: String) -> String? {
+        let looksLikePath = entry.contains("/") || entry.hasPrefix("~") || entry.lowercased().hasSuffix(".app")
+        guard looksLikePath else { return nil }
+        let path = (entry as NSString).expandingTildeInPath
+        if let identifier = Bundle(path: path)?.bundleIdentifier, !identifier.isEmpty {
+            return identifier
+        }
+        let plistURL = URL(fileURLWithPath: path).appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+              let identifier = plist["CFBundleIdentifier"] as? String,
+              !identifier.isEmpty else { return nil }
+        return identifier
     }
 
     private func resolvedWorkflows(_ override: [Workflow]) -> [Workflow] {
@@ -1303,8 +1323,10 @@ public struct WorkflowEngine: Sendable {
             variables.merge(frame.variables) { _, incoming in incoming }
         }
         let nested = WorkflowEngine(workflow: target, runner: runner, environment: environment, allWorkflows: workflows, fileFilterProvider: fileFilterProvider)
+        // passinputasargument is false: the nested frame gets an empty argument, same as `argument`.
+        let nestedArguments = passArgument ? frame.arguments : [""]
         var state = WorkflowRunState(pending: [
-            WorkflowFrame(objectID: input.id, arguments: frame.arguments, variables: variables, modifier: frame.modifier, closeVitor: frame.closeVitor, callDepth: frame.callDepth + 1)
+            WorkflowFrame(objectID: input.id, arguments: nestedArguments, variables: variables, modifier: frame.modifier, closeVitor: frame.closeVitor, callDepth: frame.callDepth + 1)
         ], keepLauncherOpen: frame.closeVitor)
         while !state.finished {
             let didStep = await nested.step(&state, workflows: workflows)

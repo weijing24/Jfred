@@ -283,6 +283,12 @@ final class AppModel {
     @ObservationIgnored private var saveWork: DispatchWorkItem?
     /// Sections changed since the last save.
     @ObservationIgnored private var unsavedSections: StateSections = []
+    /// Tests turn this off so a preference edit does not write the user's state.
+    @ObservationIgnored var persistsEdits = true
+    /// Sync-folder migration. Tests replace this to observe the new folder.
+    @ObservationIgnored var migrateImportedWorkflows: (String) -> Void = { folder in
+        JfredStore.migrateImportedWorkflowsIfNeeded(syncFolder: folder)
+    }
     /// Encodes and writes snapshots off the main thread.
     @ObservationIgnored private let stateWriter = StateWriter()
     /// Where the last save went; a new support folder gets every file.
@@ -830,7 +836,7 @@ final class AppModel {
         }
         if old.syncFolder != preferences.syncFolder {
             SupportPaths.storeSyncFolder(preferences.syncFolder)
-            JfredStore.migrateImportedWorkflowsIfNeeded(syncFolder: preferences.syncFolder)
+            migrateImportedWorkflows(preferences.syncFolder)
             unsavedSections = .all
         }
     }
@@ -1032,9 +1038,16 @@ final class AppModel {
         panel.canChooseDirectories = true
         panel.prompt = "Choose"
         if panel.runModal() == .OK, let url = panel.url {
-            preferences.syncFolder = url.path
-            preferencesChanged(from: preferences)
+            applyChosenSupportFolder(url.path)
         }
+    }
+
+    /// Stores the support folder and passes the preferences from before the
+    /// assignment, so a real `syncFolder` change runs migration immediately.
+    func applyChosenSupportFolder(_ path: String) {
+        let previous = preferences
+        preferences.syncFolder = path
+        preferencesChanged(from: previous)
     }
 
     func addScopeFolder() {
@@ -1470,9 +1483,14 @@ final class AppModel {
     func presentWorkflowView(_ presentation: WorkflowViewPresentation) { workflowCoordinator.presentWorkflowView(presentation) }
     func dismissWorkflowView() { workflowCoordinator.dismissWorkflowView() }
     func triggerWorkflowViewRefresh() { workflowCoordinator.triggerWorkflowViewRefresh() }
-    func commitActiveWorkflowView() { workflowCoordinator.commitActiveWorkflowView() }
-    func commitWorkflowViewSelection(arg: String, variables: [String: String]) {
-        workflowCoordinator.commitWorkflowViewSelection(arg: arg, variables: variables)
+    func commitActiveWorkflowView(modifier: WorkflowModifier = WorkflowModifier()) {
+        workflowCoordinator.commitActiveWorkflowView(modifier: modifier)
+    }
+    func commitWorkflowViewSelection(arg: String, variables: [String: String], modifier: WorkflowModifier = WorkflowModifier()) {
+        workflowCoordinator.commitWorkflowViewSelection(arg: arg, variables: variables, modifier: modifier)
+    }
+    func noteWorkflowGridWidth(_ width: CGFloat) {
+        workflowCoordinator.workflowGridWidth = width
     }
     func filteredGridItems(_ state: WorkflowGridViewState) -> [WorkflowGridViewItem] {
         workflowCoordinator.filteredGridItems(state)
@@ -2147,6 +2165,7 @@ final class AppModel {
     private static let usageSaveDelay: TimeInterval = 5
 
     private func scheduleSave() {
+        guard persistsEdits else { return }
         let usageOnly = unsavedSections.isSubset(of: .usage)
         // A save is already coming; usage events join it without delaying it.
         if usageOnly, saveWork != nil { return }

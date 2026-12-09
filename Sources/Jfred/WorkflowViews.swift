@@ -193,23 +193,31 @@ private struct WorkflowGridContainer: View {
             .frame(height: 32)
             .background(Color.black.opacity(0.12))
             .padding(10)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    let columns = max(1, state.columns)
-                    let minimum = max(96, 640 / CGFloat(columns))
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum, maximum: 240), spacing: 12)], spacing: 12) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                            gridCard(item, index: index, selected: index == model.workflowGridSelection, ratio: state.aspectRatio)
-                                .id(index)
+            GeometryReader { geo in
+                let columns = WorkflowGridColumns.effectiveCount(requested: state.columns, width: geo.size.width)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVGrid(
+                            columns: Array(repeating: GridItem(.flexible(), spacing: WorkflowGridColumns.spacing), count: columns),
+                            spacing: WorkflowGridColumns.spacing
+                        ) {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                                gridCard(item, index: index, selected: index == model.workflowGridSelection, ratio: state.aspectRatio)
+                                    .id(index)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 12)
+                    }
+                    .onChange(of: model.workflowGridSelection) { _, selected in
+                        withAnimation(.easeOut(duration: 0.12)) {
+                            proxy.scrollTo(selected, anchor: .center)
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 12)
                 }
-                .onChange(of: model.workflowGridSelection) { _, selected in
-                    withAnimation(.easeOut(duration: 0.12)) {
-                        proxy.scrollTo(selected, anchor: .center)
-                    }
+                .onAppear { model.noteWorkflowGridWidth(geo.size.width) }
+                .onChange(of: geo.size.width) { _, width in
+                    model.noteWorkflowGridWidth(width)
                 }
             }
             WorkflowStatusBar(
@@ -230,7 +238,11 @@ private struct WorkflowGridContainer: View {
         Button {
             model.workflowGridSelection = index
             let arg = item.arg.isEmpty ? item.title : item.arg
-            model.commitWorkflowViewSelection(arg: arg, variables: item.variables)
+            model.commitWorkflowViewSelection(
+                arg: arg,
+                variables: item.variables,
+                modifier: WorkflowCoordinator.workflowModifier(NSEvent.modifierFlags)
+            )
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 WorkflowGridThumbnail(iconPath: item.iconPath)
@@ -500,13 +512,17 @@ private struct WorkflowPDFRepresentable: NSViewRepresentable {
         view.displayMode = continuous ? .singlePageContinuous : .singlePage
         if context.coordinator.path != path {
             context.coordinator.path = path
+            context.coordinator.lastZoom = nil
             load(view, context: context, page: initialPage)
         }
-        if zoom <= 0 {
-            view.autoScales = true
-        } else {
-            view.autoScales = false
-            view.scaleFactor = zoom
+        if context.coordinator.lastZoom != Optional(zoom) {
+            context.coordinator.lastZoom = zoom
+            if zoom <= 0 {
+                view.autoScales = true
+            } else {
+                view.autoScales = false
+                view.scaleFactor = zoom
+            }
         }
         guard let document = view.document, document.pageCount > 0 else { return }
         let index = min(max(0, page - 1), document.pageCount - 1)
@@ -542,6 +558,7 @@ private struct WorkflowPDFRepresentable: NSViewRepresentable {
         var onPageCount: (Int) -> Void
         var onPageChange: (Int) -> Void
         var lastCount = -1
+        var lastZoom: Double?
         var syncingPage = false
         nonisolated(unsafe) private var observer: NSObjectProtocol?
 
@@ -585,7 +602,10 @@ private struct WorkflowPDFRepresentable: NSViewRepresentable {
         func noteCount(_ count: Int) {
             guard count != lastCount else { return }
             lastCount = count
-            onPageCount(count)
+            let callback = onPageCount
+            Task { @MainActor in
+                callback(count)
+            }
         }
     }
 }

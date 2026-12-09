@@ -460,6 +460,98 @@ struct StateStoreTests {
         #expect(afterClipWrite.clips.map(\.text) == ["second-local-clip"])
     }
 
+    @Test func isolatedFlushNeverWritesClipsIntoTheSyncFolder() throws {
+        let sync = try Self.makeDirectory()
+        let parent = try Self.makeDirectory()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent.path)
+            try? FileManager.default.removeItem(at: sync)
+            try? FileManager.default.removeItem(at: parent)
+        }
+        let blocked = parent.appendingPathComponent("local")
+        try Data("not-a-directory".utf8).write(to: blocked)
+        let secret = "clipboard-secret-text"
+        var state = Self.sampleState(
+            clips: [ClipItem(text: secret, date: Self.base, kind: "text")],
+            usage: Self.usage(2)
+        )
+        state.knowledge = ["local-key": "local-value"]
+        let writer = StateWriter()
+        writer.submit(
+            StateWriter.Snapshot(main: state, clips: state.clips, usage: state.usage),
+            syncDirectory: sync,
+            localDirectory: blocked
+        )
+        writer.flush()
+        writer.flush()
+
+        let clipsInSync = sync.appendingPathComponent(StateFileName.clips)
+        #expect(!FileManager.default.fileExists(atPath: clipsInSync.path))
+        #expect(!FileManager.default.fileExists(atPath: sync.appendingPathComponent(StateFileName.usage).path))
+        let blockedState = try JSONDecoder().decode(DiskState.self, from: Data(contentsOf: sync.appendingPathComponent(StateFileName.state)))
+        #expect(blockedState.knowledge == ["local-key": "local-value"])
+        #expect(blockedState.selections == state.selections)
+        #expect(blockedState.clips.isEmpty)
+        #expect(!String(decoding: try Data(contentsOf: sync.appendingPathComponent(StateFileName.state)), as: UTF8.self).contains(secret))
+
+        try FileManager.default.removeItem(at: blocked)
+        try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: true)
+        writer.flush()
+        #expect(!FileManager.default.fileExists(atPath: clipsInSync.path))
+        #expect(FileManager.default.fileExists(atPath: blocked.appendingPathComponent(LocalSQLiteStore.fileName).path))
+        #expect(FileManager.default.fileExists(atPath: blocked.appendingPathComponent(StateFileName.usage).path))
+        let opened = StateStore.load(syncDirectory: sync, localDirectory: blocked)
+        #expect(opened.clips.map(\.text) == [secret])
+        #expect(opened.state?.knowledge["local-key"] == "local-value")
+        #expect(opened.state?.selections == state.selections)
+        let cleared = try String(contentsOf: sync.appendingPathComponent(StateFileName.state), encoding: .utf8)
+        #expect(!cleared.contains("local-value"))
+        #expect(!cleared.contains(secret))
+
+        let database = blocked.appendingPathComponent(LocalSQLiteStore.fileName).path
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        process.arguments = [database, """
+        PRAGMA busy_timeout=5000;
+        CREATE TRIGGER fail_clip_insert BEFORE INSERT ON clips
+        BEGIN SELECT RAISE(ABORT, 'fail'); END;
+        """]
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+
+        var changed = state
+        changed.knowledge = ["local-key": "updated-value"]
+        changed.clips = [ClipItem(text: "next-secret", date: Self.base.addingTimeInterval(5), kind: "text")]
+        writer.submit(
+            StateWriter.Snapshot(main: changed, clips: changed.clips),
+            syncDirectory: sync,
+            localDirectory: blocked
+        )
+        writer.flush()
+        #expect(!FileManager.default.fileExists(atPath: clipsInSync.path))
+        let held = try JSONDecoder().decode(DiskState.self, from: Data(contentsOf: sync.appendingPathComponent(StateFileName.state)))
+        #expect(held.knowledge == ["local-key": "updated-value"])
+        #expect(held.selections == state.selections)
+        #expect(!String(decoding: try Data(contentsOf: sync.appendingPathComponent(StateFileName.state)), as: UTF8.self).contains("next-secret"))
+
+        let drop = Process()
+        drop.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        drop.arguments = [database, "PRAGMA busy_timeout=5000; DROP TRIGGER fail_clip_insert;"]
+        try drop.run()
+        drop.waitUntilExit()
+        #expect(drop.terminationStatus == 0)
+        writer.flush()
+        #expect(!FileManager.default.fileExists(atPath: clipsInSync.path))
+        let recovered = StateStore.load(syncDirectory: sync, localDirectory: blocked)
+        #expect(recovered.clips.map(\.text) == ["next-secret"])
+        #expect(recovered.state?.knowledge["local-key"] == "updated-value")
+        #expect(recovered.state?.selections == state.selections)
+        let synced = try String(contentsOf: sync.appendingPathComponent(StateFileName.state), encoding: .utf8)
+        #expect(!synced.contains("updated-value"))
+        #expect(!synced.contains("next-secret"))
+    }
+
     @Test func snapshotMergeKeepsTheNewestOfEachSection() {
         var older = StateWriter.Snapshot(main: Self.sampleState(), clips: Self.clips(1))
         older.merge(StateWriter.Snapshot(clips: Self.clips(3), usage: Self.usage(2)))

@@ -216,5 +216,7 @@ final class LauncherDragSourceView: NSView, NSDraggingSource {
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
         didDrag = false
         onSessionChange(false)
+        guard let panel = window as? NSPanel, panel.isVisible, NSApp.isActive else { return }
+        panel.makeKey()
     }
 }

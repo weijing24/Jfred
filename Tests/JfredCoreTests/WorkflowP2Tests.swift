@@ -904,10 +904,21 @@ struct ScriptingDictionaryTests {
     @Test func scriptingDictionaryIsValidXML() throws {
         let data = try Data(contentsOf: root.appendingPathComponent("Resources/Jfred.sdef"))
         let document = try XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever])
+        #expect(document.rootElement()?.name == "dictionary")
         let suites = try document.nodes(forXPath: "//suite").compactMap { $0 as? XMLElement }
         let suiteNames = suites.compactMap { $0.attribute(forName: "name")?.stringValue }
         #expect(suiteNames.contains("Standard Suite"))
         #expect(suiteNames.contains("Jfred Suite"))
+        let standard = try #require(suites.first { $0.attribute(forName: "name")?.stringValue == "Standard Suite" })
+        #expect(standard.attribute(forName: "code")?.stringValue == "core")
+        let codes = suites.compactMap { $0.attribute(forName: "code")?.stringValue }
+        #expect(codes.allSatisfy { $0.count == 4 && !$0.contains("?") })
+        let classNames = try document.nodes(forXPath: "//class").compactMap { ($0 as? XMLElement)?.attribute(forName: "name")?.stringValue }
+        #expect(classNames.contains("application"))
+        #expect(!classNames.contains("document"))
+        let cocoaClasses = try document.nodes(forXPath: "//class/cocoa").compactMap { ($0 as? XMLElement)?.attribute(forName: "class")?.stringValue }
+        #expect(cocoaClasses.contains("NSApplication"))
+        #expect(!cocoaClasses.contains("NSDocument"))
         let commands = try document.nodes(forXPath: "//command").compactMap { $0 as? XMLElement }
         let search = try #require(commands.first { $0.attribute(forName: "name")?.stringValue == "search" })
         #expect(try search.nodes(forXPath: "cocoa/@class").first?.stringValue == "JfredSearchCommand")

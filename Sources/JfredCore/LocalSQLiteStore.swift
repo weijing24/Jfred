@@ -35,7 +35,8 @@ public final class LocalSQLiteStore: @unchecked Sendable {
     }
 
     deinit {
-        sqlite3_close(db)
+        // close_v2 defers the close until leftover statements are finalized.
+        sqlite3_close_v2(db)
     }
 
     public func schemaVersion() -> Int32 {
@@ -54,25 +55,33 @@ public final class LocalSQLiteStore: @unchecked Sendable {
         return queryClips(sql)
     }
 
-    public func replaceClips(_ clips: [ClipItem]) {
+    /// True when the delete and every insert commit. False leaves the previous rows in place.
+    @discardableResult
+    public func replaceClips(_ clips: [ClipItem]) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard begin() else { return }
+        guard begin() else { return false }
         if !execUnlocked("DELETE FROM clips") {
             _ = execUnlocked("ROLLBACK")
-            return
+            return false
         }
-        for clip in clips where !insertClip(clip, replace: true) {
+        for clip in clips where !insertClip(clip, replace: true).succeeded {
             _ = execUnlocked("ROLLBACK")
-            return
+            return false
         }
-        _ = execUnlocked("COMMIT")
+        guard execUnlocked("COMMIT") else {
+            _ = execUnlocked("ROLLBACK")
+            return false
+        }
+        return true
     }
 
-    public func upsertClip(_ clip: ClipItem) {
+    /// True when the insert statement succeeds.
+    @discardableResult
+    public func upsertClip(_ clip: ClipItem) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        _ = insertClip(clip, replace: true)
+        return insertClip(clip, replace: true).succeeded
     }
 
     public func updateClipOCR(id: UUID, ocrText: String) {
@@ -199,19 +208,25 @@ public final class LocalSQLiteStore: @unchecked Sendable {
         return map
     }
 
-    public func replaceKnowledge(_ map: [String: String]) {
+    /// True when the delete and every insert commit. False leaves the previous rows in place.
+    @discardableResult
+    public func replaceKnowledge(_ map: [String: String]) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard begin() else { return }
+        guard begin() else { return false }
         if !execUnlocked("DELETE FROM knowledge") {
             _ = execUnlocked("ROLLBACK")
-            return
+            return false
         }
-        for (key, value) in map where !insertKnowledge(key, value, replace: true) {
+        for (key, value) in map where !insertKnowledge(key, value, replace: true).succeeded {
             _ = execUnlocked("ROLLBACK")
-            return
+            return false
         }
-        _ = execUnlocked("COMMIT")
+        guard execUnlocked("COMMIT") else {
+            _ = execUnlocked("ROLLBACK")
+            return false
+        }
+        return true
     }
 
     public func setKnowledge(key: String, value: String) {
@@ -235,25 +250,33 @@ public final class LocalSQLiteStore: @unchecked Sendable {
         return map
     }
 
-    public func replaceSelections(_ map: [String: SelectionStat]) {
+    /// True when the delete and every insert commit. False leaves the previous rows in place.
+    @discardableResult
+    public func replaceSelections(_ map: [String: SelectionStat]) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard begin() else { return }
+        guard begin() else { return false }
         if !execUnlocked("DELETE FROM selections") {
             _ = execUnlocked("ROLLBACK")
-            return
+            return false
         }
-        for (id, stat) in map where !insertSelection(id, stat, replace: true) {
+        for (id, stat) in map where !insertSelection(id, stat, replace: true).succeeded {
             _ = execUnlocked("ROLLBACK")
-            return
+            return false
         }
-        _ = execUnlocked("COMMIT")
+        guard execUnlocked("COMMIT") else {
+            _ = execUnlocked("ROLLBACK")
+            return false
+        }
+        return true
     }
 
-    public func recordSelection(itemID: String, stat: SelectionStat) {
+    /// True when the insert statement succeeds.
+    @discardableResult
+    public func recordSelection(itemID: String, stat: SelectionStat) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        _ = insertSelection(itemID, stat, replace: true)
+        return insertSelection(itemID, stat, replace: true).succeeded
     }
 
     /// Per-query selection counts. The outer key is the stored query text.
@@ -275,10 +298,12 @@ public final class LocalSQLiteStore: @unchecked Sendable {
         return map
     }
 
-    public func recordQueryWeight(query: String, itemID: String, stat: SelectionStat) {
+    /// True when the insert statement succeeds.
+    @discardableResult
+    public func recordQueryWeight(query: String, itemID: String, stat: SelectionStat) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        _ = insertQueryWeight(query, itemID, stat, replace: true)
+        return insertQueryWeight(query, itemID, stat, replace: true).succeeded
     }
 
     public func replaceQueryWeights(_ map: [String: [String: SelectionStat]]) {
@@ -290,7 +315,7 @@ public final class LocalSQLiteStore: @unchecked Sendable {
             return
         }
         for (query, items) in map {
-            for (id, stat) in items where !insertQueryWeight(query, id, stat, replace: true) {
+            for (id, stat) in items where !insertQueryWeight(query, id, stat, replace: true).succeeded {
                 _ = execUnlocked("ROLLBACK")
                 return
             }
@@ -318,20 +343,27 @@ public final class LocalSQLiteStore: @unchecked Sendable {
             let clipsURL = directory.appendingPathComponent(StateFileName.clips)
             let clipsMarker = "migrated:clips:\(clipsURL.standardizedFileURL.path)"
             if readMeta(clipsMarker) == nil, let file = readClipsFile(clipsURL) {
-                if importClips(file.clips) { inserted = true }
-                setMeta(clipsMarker, value: "1")
+                let imported = importClips(file.clips)
+                // A failed insert must stay unmarked so the next launch retries the file.
+                if imported.succeeded {
+                    if imported.inserted { inserted = true }
+                    setMeta(clipsMarker, value: "1")
+                }
             }
             let stateURL = directory.appendingPathComponent(StateFileName.state)
             let stateMarker = "migrated:state:\(stateURL.standardizedFileURL.path)"
             if readMeta(stateMarker) == nil, let legacy = StateStore.readState(stateURL) {
-                if importSnapshot(legacy) { inserted = true }
-                setMeta(stateMarker, value: "1")
+                let imported = importSnapshot(legacy)
+                if imported.succeeded {
+                    if imported.inserted { inserted = true }
+                    setMeta(stateMarker, value: "1")
+                }
             }
         }
         if let stateSnapshot,
-           (!stateSnapshot.clips.isEmpty || !stateSnapshot.knowledge.isEmpty || !stateSnapshot.selections.isEmpty),
-           importSnapshot(stateSnapshot) {
-            inserted = true
+           (!stateSnapshot.clips.isEmpty || !stateSnapshot.knowledge.isEmpty || !stateSnapshot.selections.isEmpty) {
+            let imported = importSnapshot(stateSnapshot)
+            if imported.inserted { inserted = true }
         }
         return inserted
     }
@@ -399,23 +431,31 @@ public final class LocalSQLiteStore: @unchecked Sendable {
 
     // MARK: - Import
 
-    private func importSnapshot(_ state: DiskState) -> Bool {
-        var inserted = importClips(state.clips)
-        for (key, value) in state.knowledge where insertKnowledge(key, value, replace: false) {
-            inserted = true
+    private func importSnapshot(_ state: DiskState) -> (succeeded: Bool, inserted: Bool) {
+        let clips = importClips(state.clips)
+        if !clips.succeeded { return (false, clips.inserted) }
+        var inserted = clips.inserted
+        for (key, value) in state.knowledge {
+            let write = insertKnowledge(key, value, replace: false)
+            if !write.succeeded { return (false, inserted) }
+            if write.changed { inserted = true }
         }
-        for (id, stat) in state.selections where insertSelection(id, stat, replace: false) {
-            inserted = true
+        for (id, stat) in state.selections {
+            let write = insertSelection(id, stat, replace: false)
+            if !write.succeeded { return (false, inserted) }
+            if write.changed { inserted = true }
         }
-        return inserted
+        return (true, inserted)
     }
 
-    private func importClips(_ clips: [ClipItem]) -> Bool {
+    private func importClips(_ clips: [ClipItem]) -> (succeeded: Bool, inserted: Bool) {
         var inserted = false
-        for clip in clips where insertClip(clip, replace: false) {
-            inserted = true
+        for clip in clips {
+            let write = insertClip(clip, replace: false)
+            if !write.succeeded { return (false, inserted) }
+            if write.changed { inserted = true }
         }
-        return inserted
+        return (true, inserted)
     }
 
     private func readClipsFile(_ url: URL) -> ClipHistoryFile? {
@@ -425,14 +465,20 @@ public final class LocalSQLiteStore: @unchecked Sendable {
 
     // MARK: - Rows
 
-    @discardableResult
-    private func insertClip(_ clip: ClipItem, replace: Bool) -> Bool {
+    private struct RowWrite {
+        var succeeded: Bool
+        var changed: Bool
+
+        static let failed = RowWrite(succeeded: false, changed: false)
+    }
+
+    private func insertClip(_ clip: ClipItem, replace: Bool) -> RowWrite {
         let verb = replace ? "INSERT OR REPLACE" : "INSERT OR IGNORE"
         let sql = """
         \(verb) INTO clips (\(Self.clipColumns))
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
-        guard let statement = prepare(sql) else { return false }
+        guard let statement = prepare(sql) else { return .failed }
         defer { sqlite3_finalize(statement) }
         bindText(statement, 1, clip.id.uuidString)
         bindText(statement, 2, clip.text)
@@ -452,44 +498,41 @@ public final class LocalSQLiteStore: @unchecked Sendable {
         bindText(statement, 10, clip.sourcePath ?? "")
         bindText(statement, 11, clip.sourceName ?? "")
         bindText(statement, 12, clip.ocrText)
-        guard sqlite3_step(statement) == SQLITE_DONE else { return false }
-        return sqlite3_changes(db) > 0
+        guard sqlite3_step(statement) == SQLITE_DONE else { return .failed }
+        return RowWrite(succeeded: true, changed: sqlite3_changes(db) > 0)
     }
 
-    @discardableResult
-    private func insertKnowledge(_ key: String, _ value: String, replace: Bool) -> Bool {
+    private func insertKnowledge(_ key: String, _ value: String, replace: Bool) -> RowWrite {
         let verb = replace ? "INSERT OR REPLACE" : "INSERT OR IGNORE"
-        guard let statement = prepare("\(verb) INTO knowledge (key, value) VALUES (?, ?)") else { return false }
+        guard let statement = prepare("\(verb) INTO knowledge (key, value) VALUES (?, ?)") else { return .failed }
         defer { sqlite3_finalize(statement) }
         bindText(statement, 1, key)
         bindText(statement, 2, value)
-        guard sqlite3_step(statement) == SQLITE_DONE else { return false }
-        return sqlite3_changes(db) > 0
+        guard sqlite3_step(statement) == SQLITE_DONE else { return .failed }
+        return RowWrite(succeeded: true, changed: sqlite3_changes(db) > 0)
     }
 
-    @discardableResult
-    private func insertSelection(_ id: String, _ stat: SelectionStat, replace: Bool) -> Bool {
+    private func insertSelection(_ id: String, _ stat: SelectionStat, replace: Bool) -> RowWrite {
         let verb = replace ? "INSERT OR REPLACE" : "INSERT OR IGNORE"
-        guard let statement = prepare("\(verb) INTO selections (item_id, count, last_selected) VALUES (?, ?, ?)") else { return false }
+        guard let statement = prepare("\(verb) INTO selections (item_id, count, last_selected) VALUES (?, ?, ?)") else { return .failed }
         defer { sqlite3_finalize(statement) }
         bindText(statement, 1, id)
         sqlite3_bind_int64(statement, 2, Int64(stat.count))
         sqlite3_bind_double(statement, 3, stat.lastSelected.timeIntervalSinceReferenceDate)
-        guard sqlite3_step(statement) == SQLITE_DONE else { return false }
-        return sqlite3_changes(db) > 0
+        guard sqlite3_step(statement) == SQLITE_DONE else { return .failed }
+        return RowWrite(succeeded: true, changed: sqlite3_changes(db) > 0)
     }
 
-    @discardableResult
-    private func insertQueryWeight(_ query: String, _ id: String, _ stat: SelectionStat, replace: Bool) -> Bool {
+    private func insertQueryWeight(_ query: String, _ id: String, _ stat: SelectionStat, replace: Bool) -> RowWrite {
         let verb = replace ? "INSERT OR REPLACE" : "INSERT OR IGNORE"
-        guard let statement = prepare("\(verb) INTO query_weights (query, item_id, count, last_selected) VALUES (?, ?, ?, ?)") else { return false }
+        guard let statement = prepare("\(verb) INTO query_weights (query, item_id, count, last_selected) VALUES (?, ?, ?, ?)") else { return .failed }
         defer { sqlite3_finalize(statement) }
         bindText(statement, 1, query)
         bindText(statement, 2, id)
         sqlite3_bind_int64(statement, 3, Int64(stat.count))
         sqlite3_bind_double(statement, 4, stat.lastSelected.timeIntervalSinceReferenceDate)
-        guard sqlite3_step(statement) == SQLITE_DONE else { return false }
-        return sqlite3_changes(db) > 0
+        guard sqlite3_step(statement) == SQLITE_DONE else { return .failed }
+        return RowWrite(succeeded: true, changed: sqlite3_changes(db) > 0)
     }
 
     private func queryClips(_ sql: String) -> [ClipItem] {
@@ -520,7 +563,7 @@ public final class LocalSQLiteStore: @unchecked Sendable {
             rtf = Data(bytes: bytes, count: count)
         }
         return ClipItem(
-            id: UUID(uuidString: columnText(statement, 0)) ?? UUID(),
+            id: Self.stableClipID(columnText(statement, 0)),
             text: columnText(statement, 1),
             date: Date(timeIntervalSinceReferenceDate: sqlite3_column_double(statement, 2)),
             kind: kind.isEmpty ? nil : kind,
@@ -620,6 +663,32 @@ public final class LocalSQLiteStore: @unchecked Sendable {
               let paths = try? JSONSerialization.jsonObject(with: data) as? [String],
               !paths.isEmpty else { return nil }
         return paths
+    }
+
+    /// Parses a stored id. A corrupt value maps to the same UUID on every load.
+    private static func stableClipID(_ raw: String) -> UUID {
+        if let parsed = UUID(uuidString: raw) { return parsed }
+        var hashA: UInt64 = 14_695_981_039_346_656_037
+        var hashB: UInt64 = 0x8422_2325_CBF2_9CE4
+        for byte in raw.utf8 {
+            hashA ^= UInt64(byte)
+            hashA &*= 1_099_511_628_211
+            hashB ^= UInt64(byte)
+            hashB &*= 0x100_0000_01B3
+        }
+        var bytes = [UInt8](repeating: 0, count: 16)
+        for index in 0..<8 {
+            bytes[index] = UInt8(truncatingIfNeeded: hashA >> (index * 8))
+            bytes[index + 8] = UInt8(truncatingIfNeeded: hashB >> (index * 8))
+        }
+        bytes[6] = (bytes[6] & 0x0F) | 0x50
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(uuid: (
+            bytes[0], bytes[1], bytes[2], bytes[3],
+            bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11],
+            bytes[12], bytes[13], bytes[14], bytes[15]
+        ))
     }
 
     private static func likeEscape(_ query: String) -> String {

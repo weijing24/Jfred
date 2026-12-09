@@ -3,6 +3,71 @@ import ApplicationServices
 import Foundation
 import JfredCore
 
+/// Column count shared by the grid view and Up/Down nudging.
+enum WorkflowGridColumns {
+    static let spacing: CGFloat = 10
+    static let horizontalInset: CGFloat = 24
+    static let minimumCell: CGFloat = 96
+
+    static func effectiveCount(requested: Int, width: CGFloat) -> Int {
+        let requested = max(1, requested)
+        guard width > 1 else { return requested }
+        let available = width - horizontalInset
+        guard available > 0 else { return 1 }
+        let fitted = Int((available + spacing) / (minimumCell + spacing))
+        return max(1, min(requested, fitted))
+    }
+}
+
+/// How `postKeyCombo` turns a key code and character into a virtual key.
+struct KeyComboPostPlan: Equatable {
+    var virtualKey: Int
+    var injectUnicode: Bool
+}
+
+enum KeyComboPosting {
+    /// Modified `keyChar` values map to a macOS virtual key. Unmodified text stays a Unicode string.
+    static func plan(keyCode: Int, modifiers: UInt, keyChar: String) -> KeyComboPostPlan? {
+        if keyCode == 0, !keyChar.isEmpty, modifiers != 0 {
+            guard let mapped = KeyComboVirtualKey.code(for: keyChar) else { return nil }
+            return KeyComboPostPlan(virtualKey: mapped, injectUnicode: false)
+        }
+        let inject = keyCode == 0 && modifiers == 0 && !keyChar.isEmpty
+        return KeyComboPostPlan(virtualKey: keyCode, injectUnicode: inject)
+    }
+}
+
+enum KeyComboVirtualKey {
+    static func code(for keyChar: String) -> Int? {
+        if keyChar == " " { return 49 }
+        switch keyChar.lowercased() {
+        case "space": return 49
+        case "return", "enter", "\r", "\n": return 36
+        case "tab", "\t": return 48
+        case "escape", "esc", "\u{1b}": return 53
+        case "left", "←": return 123
+        case "right", "→": return 124
+        case "down", "↓": return 125
+        case "up", "↑": return 126
+        default: break
+        }
+        let token = keyChar.count == 1 ? keyChar : keyChar.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard token.count == 1, let character = token.lowercased().first else { return nil }
+        return characters[character]
+    }
+
+    private static let characters: [Character: Int] = [
+        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
+        "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17,
+        "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29,
+        "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35,
+        "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47,
+        "`": 50,
+        "!": 18, "@": 19, "#": 20, "$": 21, "^": 22, "%": 23, "+": 24, "(": 25, "&": 26, "_": 27, "*": 28, ")": 29,
+        "}": 30, "{": 33, "\"": 39, ":": 41, "|": 42, "<": 43, "?": 44, ">": 47, "~": 50,
+    ]
+}
+
 /// Graph, debugger, and native workflow views. `AppModel` forwards these calls.
 @MainActor
 protocol WorkflowEditing: AnyObject {
@@ -420,24 +485,24 @@ extension WorkflowCoordinator {
         Task { await self.reloadActiveTextView(manual: true) }
     }
 
-    func commitActiveWorkflowView() {
+    func commitActiveWorkflowView(modifier: WorkflowModifier = WorkflowModifier()) {
         guard let presentation = activeWorkflowView else { return }
         switch presentation {
         case .text(let state):
-            commitWorkflowViewSelection(arg: state.text, variables: state.variables)
+            commitWorkflowViewSelection(arg: state.text, variables: state.variables, modifier: modifier)
         case .grid(let state):
             let items = filteredGridItems(state)
             guard items.indices.contains(workflowGridSelection) else { return }
             let item = items[workflowGridSelection]
-            commitWorkflowViewSelection(arg: item.arg.isEmpty ? item.title : item.arg, variables: item.variables)
+            commitWorkflowViewSelection(arg: item.arg.isEmpty ? item.title : item.arg, variables: item.variables, modifier: modifier)
         case .image(let state):
-            commitWorkflowViewSelection(arg: state.path, variables: [:])
+            commitWorkflowViewSelection(arg: state.path, variables: [:], modifier: modifier)
         case .pdf(let state):
-            commitWorkflowViewSelection(arg: state.path, variables: [:])
+            commitWorkflowViewSelection(arg: state.path, variables: [:], modifier: modifier)
         }
     }
 
-    func commitWorkflowViewSelection(arg: String, variables: [String: String]) {
+    func commitWorkflowViewSelection(arg: String, variables: [String: String], modifier: WorkflowModifier = WorkflowModifier()) {
         guard let presentation = activeWorkflowView, let editor else { return }
         let workflowID = presentation.workflowID
         let objectID = presentation.objectID
@@ -447,7 +512,7 @@ extension WorkflowCoordinator {
             dismissWorkflowView()
             return
         }
-        let links = workflow.outgoing(from: objectID)
+        let links = Self.workflowViewLinks(in: workflow, from: objectID, modifier: modifier)
         if links.isEmpty {
             if openWorkflowArgument(arg) { dismissWorkflowView() }
             return
@@ -479,6 +544,25 @@ extension WorkflowCoordinator {
         }
     }
 
+    /// Alfred view semantics: the modifier link that matches the pressed flags, otherwise the default outgoing edge.
+    static func workflowViewLinks(in workflow: Workflow, from objectID: UUID, modifier: WorkflowModifier) -> [WorkflowConnection] {
+        let links = workflow.outgoing(from: objectID).filter { ($0.sourceOutputUID ?? "").isEmpty }
+        let pressed = modifier.rawValue
+        if pressed != 0 {
+            let modifierLinks = links.filter { $0.modifiers != 0 && ($0.modifiers & pressed) == $0.modifiers }
+            if let exact = modifierLinks.first(where: { $0.modifiers == pressed }) {
+                return [exact]
+            }
+            if let best = modifierLinks.max(by: { $0.modifiers.nonzeroBitCount < $1.modifiers.nonzeroBitCount }) {
+                return [best]
+            }
+        }
+        if let fallback = workflow.defaultOutgoing(from: objectID) {
+            return [fallback]
+        }
+        return []
+    }
+
     func filteredGridItems(_ state: WorkflowGridViewState) -> [WorkflowGridViewItem] {
         let query = workflowGridFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !query.isEmpty else { return state.items }
@@ -494,7 +578,7 @@ extension WorkflowCoordinator {
         case .grid(let state):
             let items = filteredGridItems(state)
             guard !items.isEmpty else { return }
-            let columns = max(1, state.columns)
+            let columns = WorkflowGridColumns.effectiveCount(requested: state.columns, width: workflowGridWidth)
             var index = workflowGridSelection
             if dx != 0 { index += dx }
             if dy != 0 { index += dy * columns }
@@ -791,22 +875,42 @@ extension WorkflowCoordinator {
             )
             return
         }
+        let repeats = max(1, count)
         if activeWorkflowView == nil {
+            let previousPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
             editor?.editActivatePreviousApp()
+            Task { @MainActor in
+                await self.waitForKeyTarget(previousPID: previousPID)
+                self.postKeyCombo(keyCode: keyCode, modifiers: modifiers, keyChar: keyChar, count: repeats)
+            }
+            return
         }
-        postKeyCombo(keyCode: keyCode, modifiers: modifiers, keyChar: keyChar, count: max(1, count))
+        postKeyCombo(keyCode: keyCode, modifiers: modifiers, keyChar: keyChar, count: repeats)
+    }
+
+    /// Gives the previous app time to become key. Returns early once it is frontmost, otherwise waits ~80ms.
+    private func waitForKeyTarget(previousPID: pid_t?) async {
+        let deadline = Date().addingTimeInterval(0.08)
+        while Date() < deadline {
+            if let previousPID, NSWorkspace.shared.frontmostApplication?.processIdentifier != previousPID {
+                try? await Task.sleep(for: .milliseconds(20))
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(15))
+        }
     }
 
     private func postKeyCombo(keyCode: Int, modifiers: UInt, keyChar: String, count: Int) {
+        guard let plan = KeyComboPosting.plan(keyCode: keyCode, modifiers: modifiers, keyChar: keyChar) else { return }
         let source = CGEventSource(stateID: .hidSystemState)
-        let key = CGKeyCode(truncatingIfNeeded: keyCode)
+        let key = CGKeyCode(truncatingIfNeeded: plan.virtualKey)
         let flags = eventFlags(for: modifiers)
         for _ in 0..<count {
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
                   let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else { continue }
             down.flags = flags
             up.flags = flags
-            if keyCode == 0, modifiers == 0, !keyChar.isEmpty {
+            if plan.injectUnicode {
                 let units = Array(keyChar.utf16)
                 units.withUnsafeBufferPointer { buffer in
                     if let base = buffer.baseAddress {

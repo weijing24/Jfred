@@ -32,7 +32,13 @@ final class LauncherController {
     private var outsideDrag: (mouse: NSPoint, origin: NSPoint)?
     private var localDrag: (mouse: NSPoint, origin: NSPoint)?
 
-    init(model: AppModel) { self.model = model }
+    init(model: AppModel) {
+        self.model = model
+        if let anchor = LauncherAnchorStore.load() {
+            pinnedTop = anchor.top
+            pinnedCenterX = anchor.centerX
+        }
+    }
 
     func install() {
         let panel = LauncherPanel(
@@ -66,8 +72,7 @@ final class LauncherController {
             nonisolated(unsafe) let object = note.object
             MainActor.assumeIsolated {
                 guard let self, !self.ignoreMove, let window = object as? NSWindow else { return }
-                self.pinnedTop = window.frame.maxY
-                self.pinnedCenterX = window.frame.midX
+                self.pin(top: window.frame.maxY, centerX: window.frame.midX)
             }
         }
         NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: panel, queue: nil) { [weak self] _ in
@@ -121,8 +126,7 @@ final class LauncherController {
     func show() {
         guard let panel else { return }
         let placement = summonPlacement()
-        pinnedTop = placement.top
-        pinnedCenterX = placement.centerX
+        pin(top: placement.top, centerX: placement.centerX)
         hasPlaced = true
         layout(animated: false)
         // A nonactivating panel can take keystrokes without pulling other
@@ -244,8 +248,7 @@ final class LauncherController {
         guard let screen else { return false }
         let placement = LauncherPlacement.initial(on: screen.visibleFrame)
         let frame = placement.placedFrame(width: panel.frame.width, height: panel.frame.height, visibleFrames: [screen.visibleFrame])
-        pinnedTop = frame.maxY
-        pinnedCenterX = frame.midX
+        pin(top: frame.maxY, centerX: frame.midX)
         ignoreMove = true
         panel.setFrame(frame, display: false, animate: false)
         ignoreMove = false
@@ -320,8 +323,14 @@ final class LauncherController {
     }
 
     private func rememberDraggedFrame(of panel: NSPanel) {
-        pinnedTop = panel.frame.maxY
-        pinnedCenterX = panel.frame.midX
+        pin(top: panel.frame.maxY, centerX: panel.frame.midX)
+    }
+
+    private func pin(top: CGFloat, centerX: CGFloat) {
+        pinnedTop = top
+        pinnedCenterX = centerX
+        guard model.preferences.launcherScreenPolicy == .rememberPosition else { return }
+        LauncherAnchorStore.save(top: top, centerX: centerX)
     }
 
     /// The query field is first responder, so the wheel can miss the result
@@ -506,7 +515,7 @@ final class LauncherController {
             model.dismissWorkflowView()
             return nil
         case 36, 76:
-            model.commitActiveWorkflowView()
+            model.commitActiveWorkflowView(modifier: WorkflowCoordinator.workflowModifier(flags))
             return nil
         case 123:
             if case .grid = model.activeWorkflowView, panel?.firstResponder is NSTextView, !model.workflowGridFilter.isEmpty {
@@ -665,6 +674,21 @@ final class LauncherController {
         if flags.contains(.control), model.preferences.uaShowControl { return true }
         if flags.contains(.command), model.preferences.uaShowCommand { return true }
         return false
+    }
+}
+
+enum LauncherAnchorStore {
+    static let topKey = "dev.jim.jfred.launcher.pinnedTop"
+    static let centerKey = "dev.jim.jfred.launcher.pinnedCenterX"
+
+    static func load(defaults: UserDefaults = .standard) -> (top: CGFloat, centerX: CGFloat)? {
+        guard defaults.object(forKey: topKey) != nil, defaults.object(forKey: centerKey) != nil else { return nil }
+        return (CGFloat(defaults.double(forKey: topKey)), CGFloat(defaults.double(forKey: centerKey)))
+    }
+
+    static func save(top: CGFloat, centerX: CGFloat, defaults: UserDefaults = .standard) {
+        defaults.set(Double(top), forKey: topKey)
+        defaults.set(Double(centerX), forKey: centerKey)
     }
 }
 

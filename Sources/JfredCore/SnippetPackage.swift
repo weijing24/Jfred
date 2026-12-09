@@ -27,6 +27,7 @@ public enum SnippetPackageError: Error, Equatable, Sendable, LocalizedError {
 /// An archive holds an optional `info.plist` (`snippetkeywordprefix` /
 /// `snippetkeywordsuffix`) and one `<name> [<uid>].json` file per snippet:
 /// `{ "alfredsnippet": { "snippet", "uid", "name", "keyword", "dontautoexpand" } }`.
+/// Rich text is an optional base64 `rtf` string next to those keys. Alfred ignores it.
 public enum SnippetPackage: Sendable {
     public static let maxEntries = 20_000
 
@@ -104,15 +105,17 @@ public enum SnippetPackage: Sendable {
                 fileName = "\(snippet.id.uuidString).json"
             }
             usedNames.insert(fileName)
-            let body: [String: Any] = [
-                "alfredsnippet": [
-                    "snippet": snippet.text,
-                    "uid": snippet.id.uuidString,
-                    "name": snippet.name,
-                    "keyword": snippet.keyword,
-                    "dontautoexpand": !snippet.autoExpand,
-                ],
+            var alfred: [String: Any] = [
+                "snippet": snippet.text,
+                "uid": snippet.id.uuidString,
+                "name": snippet.name,
+                "keyword": snippet.keyword,
+                "dontautoexpand": !snippet.autoExpand,
             ]
+            if let rtf = snippet.rtf, !rtf.isEmpty {
+                alfred["rtf"] = rtf.base64EncodedString()
+            }
+            let body: [String: Any] = ["alfredsnippet": alfred]
             let data = try JSONSerialization.data(withJSONObject: body, options: [.prettyPrinted, .sortedKeys])
             try data.write(to: staging.appendingPathComponent(fileName), options: .atomic)
         }
@@ -146,13 +149,15 @@ public enum SnippetPackage: Sendable {
         let uid = string(body["uid"]) ?? uuidText(in: file.lastPathComponent)
         let id = uid.flatMap(UUID.init(uuidString:)) ?? UUID()
         let dontAutoExpand = bool(body["dontautoexpand"])
+        let rtf = string(body["rtf"]).flatMap { Data(base64Encoded: $0) }
         return Snippet(
             id: id,
             name: name,
             keyword: keyword,
             text: text,
             autoExpand: !dontAutoExpand,
-            collection: collection
+            collection: collection,
+            rtf: rtf
         )
     }
 

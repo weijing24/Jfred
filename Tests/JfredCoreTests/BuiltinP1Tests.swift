@@ -219,6 +219,41 @@ struct BuiltinP1Tests {
         #expect(plainImported[0].autoExpand == true)
     }
 
+    @Test func snippetArchiveRoundTripsRTF() throws {
+        let root = try scratch("snippet-rtf")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rtf = Data("{\\rtf1\\ansi hello}".utf8)
+        let rich = Snippet(id: UUID(), name: "Rich", keyword: "rich", text: "hello", rtf: rtf)
+        let plain = Snippet(id: UUID(), name: "Plain", keyword: "plain", text: "plain")
+        let archive = root.appendingPathComponent("Rich.alfredsnippets")
+        try SnippetPackage.exportArchive(snippets: [rich, plain], collectionName: "Notes", to: archive)
+
+        let extracted = root.appendingPathComponent("out", isDirectory: true)
+        let unzip = Process()
+        unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        unzip.arguments = ["-x", "-k", archive.path, extracted.path]
+        try unzip.run()
+        unzip.waitUntilExit()
+        #expect(unzip.terminationStatus == 0)
+        let jsonURL = try #require(FileManager.default.enumerator(at: extracted, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }.first { $0.lastPathComponent.contains(rich.id.uuidString) })
+        let object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any])
+        let body = try #require(object["alfredsnippet"] as? [String: Any])
+        #expect(body["snippet"] as? String == "hello")
+        #expect(body["uid"] as? String == rich.id.uuidString)
+        #expect(body["name"] as? String == "Rich")
+        #expect(body["keyword"] as? String == "rich")
+        #expect((body["dontautoexpand"] as? Bool) == false || (body["dontautoexpand"] as? NSNumber)?.boolValue == false)
+        #expect(body["rtf"] as? String == rtf.base64EncodedString())
+
+        let imported = try SnippetPackage.importArchive(at: archive)
+        let loadedRich = try #require(imported.first { $0.name == "Rich" })
+        let loadedPlain = try #require(imported.first { $0.name == "Plain" })
+        #expect(loadedRich.rtf == rtf)
+        #expect(loadedRich.text == "hello")
+        #expect(loadedRich.keyword == "rich")
+        #expect(loadedPlain.rtf == nil)
+    }
+
     @Test func snippetImportRejectsMissingUnsafeAndSymlinkArchives() throws {
         let root = try scratch("snippet-reject")
         let missing = root.appendingPathComponent("missing.alfredsnippets")

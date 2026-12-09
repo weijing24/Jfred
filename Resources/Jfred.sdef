@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
 <dictionary title="Jfred Terminology">
-  <suite name="Standard Suite" code="????" description="Common classes and commands for Cocoa applications.">
+  <suite name="Standard Suite" code="core" description="Common classes and commands for Cocoa applications.">
     <cocoa name="NSCoreSuite"/>
     <command name="open" code="aevtodoc" description="Open a document.">
       <cocoa class="NSOpenCommand"/>
@@ -12,9 +12,6 @@
     </command>
     <class name="application" code="capp" description="The Jfred application.">
       <cocoa class="NSApplication"/>
-    </class>
-    <class name="document" code="docu" description="A document.">
-      <cocoa class="NSDocument"/>
     </class>
   </suite>
   <suite name="Jfred Suite" code="Jfrd" description="Search with Jfred and run workflow triggers.">

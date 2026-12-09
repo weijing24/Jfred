@@ -125,15 +125,15 @@ Jfred 1.0 是一次正式发布：把启动器里已经做稳的能力收在同�
 
 ## 其他功能
 
-`FeatureID` lists 14 built-in features. Each one can be turned on or off in Preferences. Contacts (address book) and Music / iTunes Mini Player are not part of the app.
+偏好设置中的 `FeatureID` 共包含 14 项内置功能，可逐项开关（不包含通讯录搜索与音乐迷你播放器）：
 
-- Calculator and unit conversion, with an optional thousands separator
-- Dictionary, including `spell` through `NSSpellChecker`
-- Custom web searches, plus bookmarks and history for Safari, Chrome, Firefox, Arc, Brave, and Edge
-- System commands (sleep, quit apps, eject volumes, and similar), each with its own switch
-- Send a command to a terminal app
-- 1Password bookmarks
-- File and result previews
+- 计算器与单位换算（支持千分位分隔符开关）
+- 词典与拼写检查（`spell` 调用系统 `NSSpellChecker`）
+- 自定义网页搜索，以及 Safari、Chrome、Firefox、Arc、Brave、Edge 的书签与历史记录
+- 系统命令（休眠、退出应用、推出磁盘等，可逐项开关）
+- 把命令送到终端应用
+- 1Password 书签
+- 文件与结果的预览
 
 ## 安装
 
@@ -147,11 +147,11 @@ Jfred 1.0 是一次正式发布：把启动器里已经做稳的能力收在同�
 - macOS 14 或更高版本
 - 官方发布的磁盘镜像目前为 Apple Silicon（arm64）
 
-## Source layout
+## 源码结构
 
-`Sources/JfredCore` has 32 Swift files. `Sources/Jfred` has 43. The app side splits work across five coordinators: `SearchCoordinator`, `ClipboardCoordinator`, `WorkflowCoordinator`, `HotkeyCoordinator`, and `UniversalActionsCoordinator`. Shared storage and browser/snippet packages live in `LocalSQLiteStore`, `BrowserData`, and `SnippetPackage`.
+`Sources/JfredCore` 包含 34 个 Swift 文件，`Sources/Jfred` 包含 51 个 Swift 文件。应用层按五个协调器拆分：`SearchCoordinator`、`ClipboardCoordinator`、`WorkflowCoordinator`、`HotkeyCoordinator` 与 `UniversalActionsCoordinator`；本地存储、浏览器数据与片段包分别位于 `LocalSQLiteStore`、`BrowserData` 与 `SnippetPackage`。
 
-`./scripts/test.sh` runs 270 tests in 37 suites: 251 in `JfredCoreTests` and 19 in `JfredAppTests`.
+`./scripts/test.sh` 运行 306 个测试（48 个套件）：`JfredCoreTests` 278 个，`JfredAppTests` 28 个。
 
 ## 从源码构建
 
