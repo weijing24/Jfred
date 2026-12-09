@@ -70,6 +70,12 @@ final class LauncherController {
                 self.pinnedCenterX = window.frame.midX
             }
         }
+        NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: panel, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.model.launcherDragActive, self.panel?.isVisible == false else { return }
+                self.panel?.orderFrontRegardless()
+            }
+        }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
             return self.handle(event)
@@ -114,14 +120,20 @@ final class LauncherController {
 
     func show() {
         guard let panel else { return }
-        if !hasPlaced || !isOnVisibleScreen(panel.frame) {
-            hasPlaced = placeInitially()
-        }
+        let placement = summonPlacement()
+        pinnedTop = placement.top
+        pinnedCenterX = placement.centerX
+        hasPlaced = true
         layout(animated: false)
         // A nonactivating panel can take keystrokes without pulling other
         // Jfred windows, such as Preferences, in front of Finder.
         panel.orderFrontRegardless()
         panel.makeKey()
+    }
+
+    func cancelPanelDrag() {
+        outsideDrag = nil
+        localDrag = nil
     }
 
     func hide() { panel?.orderOut(nil) }
@@ -155,6 +167,14 @@ final class LauncherController {
     }
 
     private func panelFrame(for panel: NSPanel) -> NSRect {
+        if model.activeWorkflowView != nil {
+            let current = panel.frame
+            let placement = LauncherPlacement(
+                top: pinnedTop ?? current.maxY,
+                centerX: pinnedCenterX ?? current.midX
+            )
+            return workflowFrame(placement)
+        }
         let theme = LauncherTheme.by(id: model.preferences.themeID, custom: model.preferences.customThemes)
         let rows = min(listRowCount(), LauncherMetrics.visibleRows)
         let listHeight = LauncherMetrics.listHeight(rows: rows, rowHeight: theme.rowHeight)
@@ -238,11 +258,12 @@ final class LauncherController {
 
     private func globalMouse(_ event: NSEvent) {
         guard model.launcherVisible, let panel else { return }
+        if model.launcherDragActive { return }
         let loc = NSEvent.mouseLocation
         switch event.type {
         case .leftMouseDown:
             if panel.frame.contains(loc) {
-                outsideDrag = (loc, panel.frame.origin)
+                outsideDrag = model.activeWorkflowView == nil ? (loc, panel.frame.origin) : nil
             } else {
                 outsideDrag = nil
                 model.hideLauncher(reactivate: false)
@@ -275,9 +296,14 @@ final class LauncherController {
         let loc = NSEvent.mouseLocation
         switch event.type {
         case .leftMouseDown:
+            if model.activeWorkflowView != nil || hitIsDragSource(event) {
+                localDrag = nil
+                return event
+            }
             localDrag = (loc, panel.frame.origin)
             return event
         case .leftMouseDragged:
+            if model.launcherDragActive { return event }
             guard let drag = localDrag else { return event }
             let dx = loc.x - drag.mouse.x
             let dy = loc.y - drag.mouse.y
@@ -387,6 +413,9 @@ final class LauncherController {
             return event
         }
         model.setWorkflowModifiers(flags)
+        if model.activeWorkflowView != nil {
+            return handleWorkflowViewKey(event, flags: flags)
+        }
         if model.actionPanelVisible {
             if flags.contains(.command),
                let chars = event.charactersIgnoringModifiers,
@@ -457,6 +486,179 @@ final class LauncherController {
         return event
     }
 
+    private func handleWorkflowViewKey(_ event: NSEvent, flags: NSEvent.ModifierFlags) -> NSEvent? {
+        if flags.contains(.command), let chars = event.charactersIgnoringModifiers?.lowercased() {
+            if chars == "r" {
+                model.triggerWorkflowViewRefresh()
+                return nil
+            }
+            if chars == "0" {
+                model.fitWorkflowView()
+                return nil
+            }
+            if chars == "1" {
+                model.actualSizeWorkflowView()
+                return nil
+            }
+        }
+        switch event.keyCode {
+        case 53:
+            model.dismissWorkflowView()
+            return nil
+        case 36, 76:
+            model.commitActiveWorkflowView()
+            return nil
+        case 123:
+            if case .grid = model.activeWorkflowView, panel?.firstResponder is NSTextView, !model.workflowGridFilter.isEmpty {
+                return event
+            }
+            model.nudgeWorkflowView(dx: -1, dy: 0)
+            return nil
+        case 124:
+            if case .grid = model.activeWorkflowView, panel?.firstResponder is NSTextView, !model.workflowGridFilter.isEmpty {
+                return event
+            }
+            model.nudgeWorkflowView(dx: 1, dy: 0)
+            return nil
+        case 125:
+            model.nudgeWorkflowView(dx: 0, dy: 1)
+            return nil
+        case 126:
+            model.nudgeWorkflowView(dx: 0, dy: -1)
+            return nil
+        case 116:
+            if case .pdf = model.activeWorkflowView {
+                model.stepWorkflowPDF(by: -1)
+                return nil
+            }
+            return event
+        case 121:
+            if case .pdf = model.activeWorkflowView {
+                model.stepWorkflowPDF(by: 1)
+                return nil
+            }
+            return event
+        case 27, 78:
+            if case .text = model.activeWorkflowView { return event }
+            if case .grid = model.activeWorkflowView { return event }
+            model.zoomWorkflowView(by: -0.25)
+            return nil
+        case 24, 69:
+            if case .text = model.activeWorkflowView { return event }
+            if case .grid = model.activeWorkflowView { return event }
+            model.zoomWorkflowView(by: 0.25)
+            return nil
+        default:
+            return event
+        }
+    }
+
+    private func summonPlacement() -> LauncherPlacement {
+        let policy = model.preferences.launcherScreenPolicy
+        let remembered: LauncherPlacement?
+        if policy == .rememberPosition, let pinnedTop, let pinnedCenterX {
+            remembered = LauncherPlacement(top: pinnedTop, centerX: pinnedCenterX)
+        } else {
+            remembered = nil
+        }
+        let mouse = screenUnderMouse()?.visibleFrame
+        let active = policy == .activeWindowScreen ? screenOfActiveWindow()?.visibleFrame : nil
+        let primary = NSScreen.screens.first?.visibleFrame ?? mouse ?? .zero
+        return LauncherPlacement.resolved(
+            policy: policy,
+            remembered: remembered,
+            mouseVisible: mouse,
+            activeWindowVisible: active,
+            defaultVisible: primary,
+            visibleFrames: visibleFrames()
+        )
+    }
+
+    private func workflowFrame(_ placement: LauncherPlacement) -> NSRect {
+        var width: CGFloat = 720
+        var height: CGFloat = 520
+        let frames = visibleFrames()
+        let proposed = placement.frame(width: width, height: height)
+        let visible = LauncherPlacement.screen(containing: proposed, visibleFrames: frames)
+            ?? screenUnderMouse()?.visibleFrame
+            ?? NSScreen.screens.first?.visibleFrame
+        guard let visible else { return proposed }
+        width = min(width, max(visible.width, 1))
+        height = min(height, max(visible.height, 1))
+        return LauncherPlacement.clamp(placement.frame(width: width, height: height), to: visible)
+    }
+
+    private func screenUnderMouse() -> NSScreen? {
+        let mouse = NSEvent.mouseLocation
+        return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
+    }
+
+    /// Frontmost non-Jfred window. CGWindow bounds are top-left global; Cocoa is bottom-left.
+    private func screenOfActiveWindow() -> NSScreen? {
+        let options = CGWindowListOption(arrayLiteral: .optionOnScreenOnly, .excludeDesktopElements)
+        guard let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+            return NSScreen.main
+        }
+        let ownPID = Int(ProcessInfo.processInfo.processIdentifier)
+        let front = NSWorkspace.shared.frontmostApplication
+        let frontPID: Int? = {
+            guard let front, front.bundleIdentifier != Bundle.main.bundleIdentifier else { return nil }
+            return Int(front.processIdentifier)
+        }()
+        var fallback: NSScreen?
+        for window in windows {
+            let layer = cgInt(window[kCGWindowLayer as String]) ?? 0
+            if layer != 0 { continue }
+            let pid = cgInt(window[kCGWindowOwnerPID as String]) ?? -1
+            if pid == ownPID { continue }
+            let alpha = cgDouble(window[kCGWindowAlpha as String]) ?? 1
+            if alpha < 0.01 { continue }
+            guard let cocoa = cocoaFrame(fromCGWindow: window), cocoa.width >= 40, cocoa.height >= 40 else { continue }
+            guard let screen = NSScreen.screens.first(where: { $0.frame.contains(CGPoint(x: cocoa.midX, y: cocoa.midY)) }) else { continue }
+            if let frontPID, pid == frontPID { return screen }
+            if fallback == nil { fallback = screen }
+        }
+        return fallback ?? NSScreen.main
+    }
+
+    private func cocoaFrame(fromCGWindow window: [String: Any]) -> CGRect? {
+        guard let bounds = window[kCGWindowBounds as String] as? [String: Any] else { return nil }
+        guard let x = cgFloat(bounds["X"]), let y = cgFloat(bounds["Y"]),
+              let width = cgFloat(bounds["Width"]), let height = cgFloat(bounds["Height"]) else { return nil }
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        return CGRect(x: x, y: primaryHeight - y - height, width: width, height: height)
+    }
+
+    private func cgFloat(_ value: Any?) -> CGFloat? {
+        if let number = value as? CGFloat { return number }
+        if let number = value as? Double { return CGFloat(number) }
+        if let number = value as? NSNumber { return CGFloat(number.doubleValue) }
+        return nil
+    }
+
+    private func cgDouble(_ value: Any?) -> Double? {
+        if let number = value as? Double { return number }
+        if let number = value as? NSNumber { return number.doubleValue }
+        return nil
+    }
+
+    private func cgInt(_ value: Any?) -> Int? {
+        if let number = value as? Int { return number }
+        if let number = value as? NSNumber { return number.intValue }
+        return nil
+    }
+
+    private func hitIsDragSource(_ event: NSEvent) -> Bool {
+        guard let content = panel?.contentView else { return false }
+        let point = content.convert(event.locationInWindow, from: nil)
+        var view = content.hitTest(point)
+        while let current = view {
+            if current is LauncherDragSourceView { return true }
+            view = current.superview
+        }
+        return false
+    }
+
     private func showsActions(_ flags: NSEvent.ModifierFlags) -> Bool {
         if model.preferences.uaShowRightArrow { return true }
         if flags.contains(.function), model.preferences.uaShowFunction { return true }
@@ -474,6 +676,10 @@ struct LauncherRoot: View {
         let theme = LauncherTheme.by(id: model.preferences.themeID, custom: model.preferences.customThemes, colorScheme: colorScheme)
         let searching = !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(alignment: .leading, spacing: 0) {
+            if let presentation = model.activeWorkflowView {
+                WorkflowPresentationView(model: model, presentation: presentation)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
             QueryField(
                 text: model.query,
                 token: model.focusToken,
@@ -521,12 +727,16 @@ struct LauncherRoot: View {
                         .padding(.bottom, theme.paddingV)
                 }
             }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .jfredLauncherSurface(theme: theme)
         .onChange(of: model.query) { _, _ in
             model.closeActions()
             model.scheduleSearch()
+        }
+        .onChange(of: model.activeWorkflowView != nil) { _, _ in
+            model.launcher?.layout(animated: false)
         }
     }
 
@@ -643,7 +853,7 @@ struct LauncherRoot: View {
         let row = LauncherRow(item: item, index: index, selected: index == model.selection, theme: theme)
             .id(item.id)
             .contentShape(Rectangle())
-        let clicked = resultClick(row, index: index)
+        let clicked = resultClick(row, index: index, item: item)
         if item.kind == "app", item.payload.hasPrefix("/") {
             clicked.contextMenu { appFileMenu(item) }
         } else {
@@ -656,13 +866,25 @@ struct LauncherRoot: View {
     }
 
     @ViewBuilder
-    private func resultClick(_ row: some View, index: Int) -> some View {
-        if showsClipboardPreview {
-            row
-                .onTapGesture(count: 2) { model.handleResultClick(index: index, clickCount: 2) }
-                .onTapGesture(count: 1) { model.handleResultClick(index: index, clickCount: 1) }
-        } else {
-            row.onTapGesture { model.commitIndex(index) }
+    private func resultClick(_ row: some View, index: Int, item: SearchResult) -> some View {
+        row.overlay {
+            LauncherRowDragSource(
+                onClick: { count in
+                    if self.showsClipboardPreview {
+                        self.model.handleResultClick(index: index, clickCount: count)
+                    } else if count == 1 {
+                        self.model.commitIndex(index)
+                    }
+                },
+                onHover: { hovering in
+                    if hovering { self.model.selectIndex(index) }
+                },
+                onSessionChange: { active in
+                    self.model.launcherDragActive = active
+                    if active { self.model.launcher?.cancelPanelDrag() }
+                },
+                itemProvider: { self.model.launcherPasteboardItem(for: item) }
+            )
         }
     }
 

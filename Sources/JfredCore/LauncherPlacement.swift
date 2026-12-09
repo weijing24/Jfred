@@ -1,5 +1,13 @@
 import Foundation
 
+/// Which screen the launcher opens on.
+public enum LauncherScreenPolicy: String, Codable, CaseIterable, Sendable {
+    case mouseScreen
+    case activeWindowScreen
+    case defaultScreen
+    case rememberPosition
+}
+
 /// The launcher panel's position, independent of AppKit.
 ///
 /// The user's position is the panel's top edge and horizontal center. Layout
@@ -73,5 +81,45 @@ public struct LauncherPlacement: Equatable, Sendable {
             return proposed
         }
         return Self.clamp(proposed, to: visible)
+    }
+
+    /// Picks the anchors for a summon. A remembered position is used only when
+    /// its top-center still lies on a connected screen.
+    public static func resolved(
+        policy: LauncherScreenPolicy,
+        remembered: LauncherPlacement?,
+        mouseVisible: CGRect?,
+        activeWindowVisible: CGRect?,
+        defaultVisible: CGRect,
+        visibleFrames: [CGRect] = [],
+        topInset: CGFloat = 150
+    ) -> LauncherPlacement {
+        switch policy {
+        case .mouseScreen:
+            return initial(on: mouseVisible ?? defaultVisible, topInset: topInset)
+        case .activeWindowScreen:
+            return initial(on: activeWindowVisible ?? mouseVisible ?? defaultVisible, topInset: topInset)
+        case .defaultScreen:
+            return initial(on: defaultVisible, topInset: topInset)
+        case .rememberPosition:
+            if let remembered, anchorIsVisible(remembered, visibleFrames: visibleFrames, mouseVisible: mouseVisible, activeWindowVisible: activeWindowVisible, defaultVisible: defaultVisible) {
+                return remembered
+            }
+            return initial(on: mouseVisible ?? defaultVisible, topInset: topInset)
+        }
+    }
+
+    private static func anchorIsVisible(
+        _ placement: LauncherPlacement,
+        visibleFrames: [CGRect],
+        mouseVisible: CGRect?,
+        activeWindowVisible: CGRect?,
+        defaultVisible: CGRect
+    ) -> Bool {
+        let frames = visibleFrames.isEmpty
+            ? [mouseVisible, activeWindowVisible, defaultVisible].compactMap { $0 }
+            : visibleFrames
+        let anchor = CGRect(x: placement.centerX - 0.5, y: placement.top - 1, width: 1, height: 1)
+        return isOnScreen(anchor, visibleFrames: frames)
     }
 }

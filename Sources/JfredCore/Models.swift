@@ -294,6 +294,14 @@ public struct Preferences: Codable, Equatable, Sendable {
     public var ejectAllEnabled: Bool
     public var ejectExclusions: [String]
 
+    /// Where the launcher panel opens.
+    public var launcherScreenPolicy: LauncherScreenPolicy
+    /// Modifier that arms a double-tap. `.none` disables the gesture.
+    public var doubleTapModifier: DoubleTapModifier
+    public var doubleTapAction: DoubleTapAction
+    /// Maximum gap between the two taps, in seconds.
+    public var doubleTapThreshold: Double
+
     public static let defaultScope: [String] = [
         "/Applications/Xcode.app/Contents/Applications",
         "/Developer/Applications",
@@ -466,6 +474,10 @@ public struct Preferences: Codable, Equatable, Sendable {
         ejectScope = "local"
         ejectAllEnabled = false
         ejectExclusions = []
+        launcherScreenPolicy = .mouseScreen
+        doubleTapModifier = .none
+        doubleTapAction = .launcher
+        doubleTapThreshold = 0.35
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -498,6 +510,7 @@ public struct Preferences: Codable, Equatable, Sendable {
         case largeTypeBackgroundMode, largeTypeAutoHide, largeTypeShowOnMouseScreen
         case noPreviewTypes, noPreviewPaths
         case systemKeywords, systemConfirm, systemDisabled, ejectScope, ejectAllEnabled, ejectExclusions
+        case launcherScreenPolicy, doubleTapModifier, doubleTapAction, doubleTapThreshold
         case dictionaryDefineEnabled, dictionaryDefineKeyword, dictionaryPasteOnAction
         case terminalPrefix, terminalCustomScript
         case uaShowRightArrow, uaShowFunction, uaShowControl, uaShowCommand, uaSortByUsage
@@ -667,6 +680,10 @@ public struct Preferences: Codable, Equatable, Sendable {
         ejectScope = value(.ejectScope, d.ejectScope)
         ejectAllEnabled = value(.ejectAllEnabled, d.ejectAllEnabled)
         ejectExclusions = value(.ejectExclusions, d.ejectExclusions)
+        launcherScreenPolicy = value(.launcherScreenPolicy, d.launcherScreenPolicy)
+        doubleTapModifier = value(.doubleTapModifier, d.doubleTapModifier)
+        doubleTapAction = value(.doubleTapAction, d.doubleTapAction)
+        doubleTapThreshold = value(.doubleTapThreshold, d.doubleTapThreshold)
     }
 
     public var googleHost: String {

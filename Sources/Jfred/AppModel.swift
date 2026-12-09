@@ -60,6 +60,14 @@ final class AppModel {
     private var transientItem: SearchResult?
     var debuggerVisible = false
     var debugLines: [String] = []
+    var workflowDebugEntries: [WorkflowDebugEntry] {
+        get { workflowCoordinator.workflowDebugEntries }
+        set { workflowCoordinator.workflowDebugEntries = newValue }
+    }
+    var workflowDebugLogs: [String] {
+        get { workflowCoordinator.workflowDebugLogs }
+        set { workflowCoordinator.workflowDebugLogs = newValue }
+    }
     var debugQuery = "test"
     var debugCursor = 0
     var debugWorkflowID: UUID?
@@ -121,6 +129,66 @@ final class AppModel {
     var results: [SearchResult] = []
     var selection = 0
     var launcherVisible = false
+    var activeWorkflowView: WorkflowViewPresentation? {
+        get { workflowCoordinator.activeWorkflowView }
+        set { workflowCoordinator.activeWorkflowView = newValue }
+    }
+    var workflowGridFilter: String {
+        get { workflowCoordinator.workflowGridFilter }
+        set { workflowCoordinator.workflowGridFilter = newValue }
+    }
+    var workflowGridSelection: Int {
+        get { workflowCoordinator.workflowGridSelection }
+        set { workflowCoordinator.workflowGridSelection = newValue }
+    }
+    var workflowImageScale: Double {
+        get { workflowCoordinator.workflowImageScale }
+        set { workflowCoordinator.workflowImageScale = newValue }
+    }
+    var workflowImageOffsetWidth: Double {
+        get { workflowCoordinator.workflowImageOffsetWidth }
+        set { workflowCoordinator.workflowImageOffsetWidth = newValue }
+    }
+    var workflowImageOffsetHeight: Double {
+        get { workflowCoordinator.workflowImageOffsetHeight }
+        set { workflowCoordinator.workflowImageOffsetHeight = newValue }
+    }
+    var workflowImageFit: Bool {
+        get { workflowCoordinator.workflowImageFit }
+        set { workflowCoordinator.workflowImageFit = newValue }
+    }
+    var workflowPDFPage: Int {
+        get { workflowCoordinator.workflowPDFPage }
+        set { workflowCoordinator.workflowPDFPage = newValue }
+    }
+    var workflowPDFPageCount: Int {
+        get { workflowCoordinator.workflowPDFPageCount }
+        set { workflowCoordinator.workflowPDFPageCount = newValue }
+    }
+    var workflowPDFContinuous: Bool {
+        get { workflowCoordinator.workflowPDFContinuous }
+        set { workflowCoordinator.workflowPDFContinuous = newValue }
+    }
+    var workflowPDFZoom: Double {
+        get { workflowCoordinator.workflowPDFZoom }
+        set { workflowCoordinator.workflowPDFZoom = newValue }
+    }
+    var workflowViewRerunDeadline: Date? {
+        get { workflowCoordinator.workflowViewRerunDeadline }
+        set { workflowCoordinator.workflowViewRerunDeadline = newValue }
+    }
+    var workflowViewRefreshing: Bool {
+        get { workflowCoordinator.workflowViewRefreshing }
+        set { workflowCoordinator.workflowViewRefreshing = newValue }
+    }
+    var launcherDragActive: Bool {
+        get { workflowCoordinator.launcherDragActive }
+        set { workflowCoordinator.launcherDragActive = newValue }
+    }
+    var doubleTapWarning: String {
+        get { hotkeyCoordinator.doubleTapWarning }
+        set { hotkeyCoordinator.doubleTapWarning = newValue }
+    }
     var fileBuffer: [SearchResult] {
         get { universalActionsCoordinator.fileBuffer }
         set { universalActionsCoordinator.fileBuffer = newValue }
@@ -156,6 +224,19 @@ final class AppModel {
     var workflowIsNew = false
     var showTemplates = false
     var selectedWorkflowObject: UUID?
+    var selectedWorkflowObjectIDs: Set<UUID> {
+        get { workflowCoordinator.selectedWorkflowObjectIDs }
+        set { workflowCoordinator.selectedWorkflowObjectIDs = newValue }
+    }
+    var workflowClipboard: WorkflowCanvasClipboard? {
+        get { workflowCoordinator.workflowClipboard }
+        set { workflowCoordinator.workflowClipboard = newValue }
+    }
+    var workflowUndoManager: UndoManager { workflowCoordinator.workflowUndoManager }
+    var workflowUndoGeneration: Int {
+        get { workflowCoordinator.workflowUndoGeneration }
+        set { workflowCoordinator.workflowUndoGeneration = newValue }
+    }
     var workflowDebugState: WorkflowRunState?
     var debugLoggedCount = 0
     var debugAppliedEffects = 0
@@ -239,6 +320,7 @@ final class AppModel {
             self?.scheduleSave()
         }
         workflowCoordinator.host = self
+        workflowCoordinator.editor = self
         searchCoordinator.host = self
         workflowCoordinator.onChange = { [weak self] in
             self?.searchCoordinator.republish()
@@ -323,6 +405,8 @@ final class AppModel {
     }
 
     func showLauncher() {
+        workflowCoordinator.cancelWorkflowViewWork()
+        workflowCoordinator.activeWorkflowView = nil
         launcherEpoch += 1
         transientItem = nil
         searchCoordinator.beginSession()
@@ -345,6 +429,9 @@ final class AppModel {
     }
 
     func hideLauncher(reactivate: Bool) {
+        if launcherDragActive { return }
+        workflowCoordinator.cancelWorkflowViewWork()
+        workflowCoordinator.activeWorkflowView = nil
         launcherEpoch += 1
         searchCoordinator.cancel()
         workflowCoordinator.stop()
@@ -707,7 +794,10 @@ final class AppModel {
 
     func preferencesChanged(from old: Preferences) {
         scheduleSave()
-        if old.hotkey != preferences.hotkey || old.clipboardEnabled != preferences.clipboardEnabled || old.clipboardHotkey != preferences.clipboardHotkey || old.selectionHotkey != preferences.selectionHotkey { applyHotkeys() }
+        if old.hotkey != preferences.hotkey || old.clipboardEnabled != preferences.clipboardEnabled || old.clipboardHotkey != preferences.clipboardHotkey || old.selectionHotkey != preferences.selectionHotkey
+            || old.doubleTapModifier != preferences.doubleTapModifier
+            || old.doubleTapAction != preferences.doubleTapAction
+            || old.doubleTapThreshold != preferences.doubleTapThreshold { applyHotkeys() }
         if old.launchAtLogin != preferences.launchAtLogin { applyLoginItem() }
         if old.snippetsEnabled != preferences.snippetsEnabled || old.snippetWordBased != preferences.snippetWordBased || old.snippetExpandPlaySound != preferences.snippetExpandPlaySound || old.snippetExpandRestoreClipboard != preferences.snippetExpandRestoreClipboard || old.snippetIgnoreApps != preferences.snippetIgnoreApps || old.snippetExpandImmediately != preferences.snippetExpandImmediately { applyExpander() }
         let appRootsChanged = old.scopePaths != preferences.scopePaths || old.includeSystemApps != preferences.includeSystemApps || old.includeUserApps != preferences.includeUserApps || old.includePreferencePanes != preferences.includePreferencePanes || old.scopeApplications != preferences.scopeApplications
@@ -785,10 +875,19 @@ final class AppModel {
     }
 
     func saveWorkflowConfig() {
+        if let snapshot = workflowConfigSnapshot {
+            workflowCoordinator.noteGraphUndo(previousObjects: snapshot.objects, previousConnections: snapshot.connections, actionName: "Edit Configuration")
+        }
         workflowConfigSnapshot = nil
         workflowEdited()
         workflowConfigPresented = false
         applyHotkeys()
+    }
+
+    func dismissWorkflowConfig() {
+        workflowConfigSnapshot = nil
+        workflowConfigEditsMetadata = false
+        workflowConfigPresented = false
     }
 
     func togglePaletteSection(_ title: String) {
@@ -1321,112 +1420,81 @@ final class AppModel {
     }
 
     func addWorkflowObject(_ kind: WorkflowObjectKind) {
-        guard let id = editingWorkflowID ?? selectedWorkflow,
-              let index = workflows.firstIndex(where: { $0.id == id }) else { return }
-        var config: [String: WorkflowValue] = [:]
-        switch kind {
-        case .keyword:
-            config = ["keyword": .string("keyword"), "withspace": .boolean(true)]
-        case .scriptFilter:
-            config = ["keyword": .string("keyword"), "script": .string("echo '{\"items\": []}'"), "type": .integer(0), "scriptargtype": .integer(0)]
-        case .runScript:
-            config = ["script": .string("echo \"{query}\""), "type": .integer(0), "scriptargtype": .integer(0)]
-        case .openURL:
-            config = ["url": .string("https://www.google.com/search?q={query}")]
-        case .clipboard:
-            config = ["clipboardtext": .string("{query}")]
-        case .largeType:
-            config = ["text": .string("{query}")]
-        case .notification:
-            config = ["title": .string("Jfred"), "text": .string("{query}")]
-        case .argument:
-            config = ["argument": .string("{query}"), "passthroughargument": .boolean(false)]
-        case .filter:
-            config = ["inputstring": .string("{query}"), "matchstring": .string(".*"), "matchmode": .integer(4)]
-        case .delay:
-            config = ["seconds": .number(0.5)]
-        case .universalAction:
-            config = [
-                "name": .string("Universal Action"),
-                "acceptsfiles": .boolean(false),
-                "acceptsurls": .boolean(false),
-                "acceptstext": .boolean(true),
-                "acceptsmulti": .integer(0),
-            ]
-        case .hotkey:
-            config = [
-                "action": .integer(0),
-                "argument": .integer(0),
-                "hotkey": .integer(0),
-                "hotmod": .integer(0),
-                "hotstring": .string(""),
-                "relatedAppsMode": .integer(0),
-                "focusedappvariable": .boolean(false),
-                "focusedappvariablename": .string(""),
-            ]
-        default:
-            break
-        }
-        let selected = workflows[index].objects.first { $0.id == selectedWorkflowObject }
-        let position: WorkflowPoint
-        if let selected {
-            position = WorkflowPoint(x: selected.position.x + 240, y: selected.position.y)
-        } else {
-            position = WorkflowPoint(x: 40, y: 40)
-        }
-        let object = WorkflowObject(kind: kind, config: config, position: position)
-        workflows[index].objects.append(object)
-        if let selected, workflows[index].defaultOutgoing(from: selected.id) == nil {
-            workflows[index].connect(selected.id, object.id)
-        }
-        selectedWorkflowObject = object.id
-        workflowEdited()
+        workflowCoordinator.addWorkflowObject(kind)
     }
 
     func removeWorkflowObject(_ id: UUID) {
-        guard let workflowID = editingWorkflowID ?? selectedWorkflow,
-              let index = workflows.firstIndex(where: { $0.id == workflowID }) else { return }
-        workflows[index].removeObject(id)
-        if selectedWorkflowObject == id { selectedWorkflowObject = nil }
-        workflowEdited()
+        workflowCoordinator.deleteWorkflowObjects([id])
     }
 
     func duplicateWorkflowObject(_ id: UUID) {
-        guard let workflowID = editingWorkflowID ?? selectedWorkflow,
-              let index = workflows.firstIndex(where: { $0.id == workflowID }),
-              let object = workflows[index].objects.first(where: { $0.id == id }) else { return }
-        var copy = object
-        copy.id = UUID()
-        copy.alfredUID = copy.id.uuidString
-        copy.position = WorkflowPoint(x: object.position.x + 30, y: object.position.y + 30)
-        workflows[index].objects.append(copy)
-        if let outgoing = workflows[index].defaultOutgoing(from: id) {
-            workflows[index].connect(copy.id, outgoing.destination)
-        }
-        selectedWorkflowObject = copy.id
-        workflowEdited()
+        workflowCoordinator.duplicateWorkflowObjects(selectedWorkflowObjectIDs.contains(id) ? selectedWorkflowObjectIDs : [id])
     }
 
     func moveWorkflowObject(_ id: UUID, to position: WorkflowPoint) {
-        guard let workflowID = editingWorkflowID ?? selectedWorkflow,
-              let index = workflows.firstIndex(where: { $0.id == workflowID }),
-              let objectIndex = workflows[index].objects.firstIndex(where: { $0.id == id }) else { return }
-        workflows[index].objects[objectIndex].position = position
-        workflowEdited()
+        workflowCoordinator.moveWorkflowObject(id, to: position)
     }
 
-    func connectWorkflowObject(_ source: UUID, to destination: UUID, modifiers: Int = 0) {
-        guard let workflowID = editingWorkflowID ?? selectedWorkflow,
-              let index = workflows.firstIndex(where: { $0.id == workflowID }) else { return }
-        workflows[index].connect(source, destination, modifiers: modifiers)
-        workflowEdited()
+    @discardableResult
+    func connectWorkflowObject(_ source: UUID, to destination: UUID, modifiers: Int = 0, sourceOutputUID: String? = nil) -> Bool {
+        workflowCoordinator.connectWorkflowObject(source, to: destination, modifiers: modifiers, sourceOutputUID: sourceOutputUID)
     }
 
     func disconnectWorkflowObject(_ source: UUID, destination: UUID) {
-        guard let workflowID = editingWorkflowID ?? selectedWorkflow,
-              let index = workflows.firstIndex(where: { $0.id == workflowID }) else { return }
-        workflows[index].disconnect(source, destination)
-        workflowEdited()
+        workflowCoordinator.disconnectWorkflowObject(source, destination: destination)
+    }
+
+    func undoWorkflowGraph() { workflowCoordinator.undoWorkflowGraph() }
+    func redoWorkflowGraph() { workflowCoordinator.redoWorkflowGraph() }
+    func deleteWorkflowObjects(_ ids: Set<UUID>) { workflowCoordinator.deleteWorkflowObjects(ids) }
+    func copySelectedWorkflowObjects() { workflowCoordinator.copySelectedWorkflowObjects() }
+    func pasteWorkflowObjects() { workflowCoordinator.pasteWorkflowObjects() }
+    func duplicateSelectedWorkflowObjects() { workflowCoordinator.duplicateSelectedWorkflowObjects() }
+    func applyWorkflowGraph(objects: [WorkflowObject], connections: [WorkflowConnection]) {
+        workflowCoordinator.applyWorkflowGraph(objects: objects, connections: connections)
+    }
+    func noteGraphUndo(previousObjects: [WorkflowObject], previousConnections: [WorkflowConnection], actionName: String) {
+        workflowCoordinator.noteGraphUndo(previousObjects: previousObjects, previousConnections: previousConnections, actionName: actionName)
+    }
+    func updateWorkflowConnection(_ id: UUID, modifiers: Int, subtext: String) {
+        workflowCoordinator.updateWorkflowConnection(id, modifiers: modifiers, subtext: subtext)
+    }
+    func deleteWorkflowConnection(_ id: UUID) { workflowCoordinator.deleteWorkflowConnection(id) }
+    func setWorkflowUserConfigurationOverrides(_ workflowID: UUID, values: [String: String]) {
+        workflowCoordinator.setWorkflowUserConfigurationOverrides(workflowID, values: values)
+    }
+    func resetWorkflowUserConfiguration(_ workflowID: UUID) {
+        workflowCoordinator.resetWorkflowUserConfiguration(workflowID)
+    }
+    func clearWorkflowDebugger() { workflowCoordinator.clearWorkflowDebugger() }
+    func presentWorkflowView(_ presentation: WorkflowViewPresentation) { workflowCoordinator.presentWorkflowView(presentation) }
+    func dismissWorkflowView() { workflowCoordinator.dismissWorkflowView() }
+    func triggerWorkflowViewRefresh() { workflowCoordinator.triggerWorkflowViewRefresh() }
+    func commitActiveWorkflowView() { workflowCoordinator.commitActiveWorkflowView() }
+    func commitWorkflowViewSelection(arg: String, variables: [String: String]) {
+        workflowCoordinator.commitWorkflowViewSelection(arg: arg, variables: variables)
+    }
+    func filteredGridItems(_ state: WorkflowGridViewState) -> [WorkflowGridViewItem] {
+        workflowCoordinator.filteredGridItems(state)
+    }
+    func nudgeWorkflowView(dx: Int, dy: Int) { workflowCoordinator.nudgeWorkflowView(dx: dx, dy: dy) }
+    func stepWorkflowPDF(by delta: Int) { workflowCoordinator.stepWorkflowPDF(by: delta) }
+    func zoomWorkflowView(by delta: Double) { workflowCoordinator.zoomWorkflowView(by: delta) }
+    func fitWorkflowView() { workflowCoordinator.fitWorkflowView() }
+    func actualSizeWorkflowView() { workflowCoordinator.actualSizeWorkflowView() }
+    func performScriptSearch(query: String, show: Bool) -> String? {
+        workflowCoordinator.performScriptSearch(query: query, show: show)
+    }
+    func performScriptRunTrigger(name: String, workflow: String, argument: String) -> String? {
+        workflowCoordinator.performScriptRunTrigger(name: name, workflow: workflow, argument: argument)
+    }
+    func showSnippetBrowser() {
+        let keyword = preferences.snippetKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = (keyword.isEmpty ? "snip" : keyword) + " "
+        showLauncher()
+        fromHistory = false
+        query = text
+        scheduleSearch()
     }
 
     func runWorkflowDebug(_ id: UUID) {
@@ -1437,12 +1505,12 @@ final class AppModel {
             inputID: input.id,
             keyword: input.keyword,
             argument: debugQuery,
-            variables: workflow.variables
+            variables: workflow.resolvedVariables
         )
         let resuming = debugPaused && debugWorkflowID == id && workflowDebugState != nil
         if !resuming {
             debuggerVisible = true
-            debugLines = ["Running \(workflow.name) with query ‘\(debugQuery)’"]
+            workflowCoordinator.beginDebuggerSession(message: "Running \(workflow.name) with query ‘\(debugQuery)’", workflowID: id)
             debugCursor = 0
             debugWorkflowID = id
             debugPaused = false
@@ -1463,7 +1531,7 @@ final class AppModel {
                         self.debugCursor = state.processed
                         self.debugPaused = true
                         self.workflowDebugState = state
-                        self.debugLines.append("Paused before \(workflow.objects[objectIndex].title).")
+                        self.workflowCoordinator.appendDebuggerNote("Paused before \(workflow.objects[objectIndex].title).", workflowID: id)
                     }
                     return
                 }
@@ -1479,7 +1547,7 @@ final class AppModel {
                 self.workflowDebugState = state
                 self.debugPaused = false
                 self.debugCursor = state.processed
-                self.debugLines.append("Finished.")
+                self.workflowCoordinator.appendDebuggerNote("Finished.", workflowID: id)
             }
         }
     }
@@ -1492,19 +1560,19 @@ final class AppModel {
             debugCursor = 0
             debugLoggedCount = 0
             debugAppliedEffects = 0
-            debugLines = ["Stepping \(workflow.name) with query ‘\(debugQuery)’"]
+            workflowCoordinator.beginDebuggerSession(message: "Stepping \(workflow.name) with query ‘\(debugQuery)’", workflowID: id)
             let invocation = WorkflowInvocation(
                 workflowID: workflow.id,
                 inputID: input.id,
                 keyword: input.keyword,
                 argument: debugQuery,
-                variables: workflow.variables
+                variables: workflow.resolvedVariables
             )
             workflowDebugState = WorkflowRuntime.engine(for: workflow).initialState(invocation: invocation)
         }
         debuggerVisible = true
         guard var state = workflowDebugState, !state.finished else {
-            debugLines.append("Finished.")
+            workflowCoordinator.appendDebuggerNote("Finished.", workflowID: id)
             return
         }
         let engine = WorkflowRuntime.engine(for: workflow)
@@ -1514,26 +1582,23 @@ final class AppModel {
                 self.appendWorkflowDebugLogs(state, workflow: workflow)
                 self.workflowDebugState = state
                 self.debugCursor = state.processed
-                if state.finished { self.debugLines.append("Finished.") }
+                if state.finished { self.workflowCoordinator.appendDebuggerNote("Finished.", workflowID: id) }
             }
         }
     }
 
     private func appendWorkflowDebugLogs(_ state: WorkflowRunState, workflow: Workflow) {
-        guard state.logs.count > self.debugLoggedCount else { return }
-        for entry in state.logs[self.debugLoggedCount...] {
-            let output = entry.output.isEmpty ? "" : "  ↳ " + entry.output.replacingOccurrences(of: "\n", with: " ")
-            self.debugLines.append("\(entry.isError ? "⚠︎" : "•") \(entry.title): \(entry.detail)\(output)")
+        let newLogs = state.logs.count > debugLoggedCount ? Array(state.logs[debugLoggedCount...]) : []
+        let newEffects = state.effects.count > debugAppliedEffects ? Array(state.effects[debugAppliedEffects...]) : []
+        if !newEffects.isEmpty {
+            applyWorkflowEffects(newEffects)
         }
-        self.debugLoggedCount = state.logs.count
-        if state.effects.count > self.debugAppliedEffects {
-            self.applyWorkflowEffects(Array(state.effects[self.debugAppliedEffects...]))
-            self.debugAppliedEffects = state.effects.count
-        }
+        workflowCoordinator.recordWorkflowDebugLogs(newLogs, workflowID: workflow.id, query: debugQuery)
+        debugLoggedCount = state.logs.count
+        debugAppliedEffects = state.effects.count
         if let last = state.logs.last {
-            self.debugLine = "\(last.title): \(last.detail)"
+            debugLine = "\(last.title): \(last.detail)"
         }
-        _ = workflow
     }
 
     private func applyWorkflowEffects(_ effects: [WorkflowEffect]) {
@@ -1577,6 +1642,8 @@ final class AppModel {
                 runInTerminal(command)
             case .unsupported(let detail):
                 debugLine = detail
+            case .presentView, .debugLog, .dispatchKeyCombo, .runExternalTrigger:
+                workflowCoordinator.handleWorkflowEffect(effect)
             }
         }
     }
@@ -2319,12 +2386,7 @@ extension AppModel {
     }
 
     func setWorkflowDestination(source: UUID, modifiers: Int, destination: UUID?) {
-        guard let workflowID = editingWorkflowID ?? selectedWorkflow,
-              let index = workflows.firstIndex(where: { $0.id == workflowID }) else { return }
-        workflows[index].connections.removeAll { $0.source == source && $0.modifiers == modifiers && ($0.sourceOutputUID ?? "").isEmpty }
-        if let destination, destination != source {
-            workflows[index].connections.append(WorkflowConnection(source: source, destination: destination, modifiers: modifiers))
-        }
+        workflowCoordinator.setWorkflowDestination(source: source, modifiers: modifiers, destination: destination)
     }
 
     func workflowBranchDestination(source: UUID, sourceOutputUID: String) -> UUID? {
@@ -2334,12 +2396,7 @@ extension AppModel {
     }
 
     func setWorkflowBranchDestination(source: UUID, sourceOutputUID: String, destination: UUID?) {
-        guard let workflowID = editingWorkflowID ?? selectedWorkflow,
-              let index = workflows.firstIndex(where: { $0.id == workflowID }) else { return }
-        workflows[index].connections.removeAll { $0.source == source && $0.sourceOutputUID == sourceOutputUID }
-        if let destination, destination != source {
-            workflows[index].connections.append(WorkflowConnection(source: source, destination: destination, sourceOutputUID: sourceOutputUID))
-        }
+        workflowCoordinator.setWorkflowBranchDestination(source: source, sourceOutputUID: sourceOutputUID, destination: destination)
     }
 
     func workflowConditionLabel(_ workflowID: UUID, _ objectID: UUID, _ index: Int) -> String {
@@ -2463,6 +2520,10 @@ extension AppModel: HotkeyCoordinatorHost {
 
     func hotkeyShowClipboardViewer() {
         showClipboardViewer()
+    }
+
+    func hotkeyShowSnippets() {
+        showSnippetBrowser()
     }
 
     func hotkeyShowLauncher(query: String) {
@@ -2634,4 +2695,51 @@ extension AppModel: WorkflowHost {
             hideLauncher(reactivate: false)
         }
     }
+}
+
+extension AppModel: WorkflowEditing {
+    var editWorkflows: [Workflow] {
+        get { workflows }
+        set { workflows = newValue }
+    }
+    var editWorkflowID: UUID? { editingWorkflowID ?? selectedWorkflow }
+    var editConfigPresented: Bool { workflowConfigPresented }
+    var editSelectedObject: UUID? {
+        get { selectedWorkflowObject }
+        set { selectedWorkflowObject = newValue }
+    }
+    var editDebugQuery: String { debugQuery }
+    func editGraphChanged() { workflowEdited() }
+    func editPersist() { save() }
+    func editApplyHotkeys() { applyHotkeys() }
+    func editOrderLauncher() {
+        launcherVisible = true
+        universalActionsCoordinator.resetActionPanel()
+        SnippetExpander.shared.setSuspended(true)
+        launcher?.show()
+    }
+    func editLayoutLauncher(animated: Bool) { launcher?.layout(animated: animated) }
+    func editActivatePreviousApp() { previousApp?.activate() }
+    func editSetDebugLine(_ text: String) { debugLine = text }
+    func editAppendDebugLine(_ text: String) { debugLines.append(text) }
+    func editReplaceDebugLines(_ lines: [String]) { debugLines = lines }
+    func editRevealDebugger() { debuggerVisible = true }
+    func editSelectWorkflowIfNeeded(_ id: UUID) {
+        if selectedWorkflow == nil { selectedWorkflow = id }
+    }
+    func editSearch(query: String, show: Bool) {
+        let clamped = String(query.prefix(512))
+        if show {
+            showLauncher()
+            fromHistory = false
+            self.query = clamped
+            scheduleSearch()
+        } else {
+            fromHistory = false
+            self.query = clamped
+            if launcherVisible { scheduleSearch() }
+        }
+    }
+    func editShowSnippets() { showSnippetBrowser() }
+    func editApplyEffects(_ effects: [WorkflowEffect]) { applyWorkflowEffects(effects) }
 }

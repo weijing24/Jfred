@@ -242,6 +242,36 @@ struct GeneralPane: View {
                 }
             }
             HelpNote(text: model.hotkeyWarning.isEmpty ? "Click the field, then press a key combination such as ⌥Space or ⌘Space. Escape cancels." : model.hotkeyWarning)
+            FormRow(label: "Launcher Screen:") {
+                Picker("", selection: model.bindPref(\.launcherScreenPolicy)) {
+                    Text("Screen with mouse").tag(LauncherScreenPolicy.mouseScreen)
+                    Text("Screen with active window").tag(LauncherScreenPolicy.activeWindowScreen)
+                    Text("Primary screen").tag(LauncherScreenPolicy.defaultScreen)
+                    Text("Remember position").tag(LauncherScreenPolicy.rememberPosition)
+                }
+                .labelsHidden()
+                .frame(width: 280)
+            }
+            HelpNote(text: "Mouse follows the pointer each time the launcher opens. Active window uses the frontmost app. Remember keeps a position you dragged, on any screen.")
+            FormRow(label: "Double-Tap:") {
+                HStack(spacing: 8) {
+                    Picker("Modifier", selection: model.bindPref(\.doubleTapModifier)) {
+                        Text("Off").tag(DoubleTapModifier.none)
+                        Text("Command").tag(DoubleTapModifier.command)
+                        Text("Option").tag(DoubleTapModifier.option)
+                        Text("Control").tag(DoubleTapModifier.control)
+                        Text("Shift").tag(DoubleTapModifier.shift)
+                    }
+                    .frame(width: 140)
+                    Picker("Action", selection: model.bindPref(\.doubleTapAction)) {
+                        Text("Show launcher").tag(DoubleTapAction.launcher)
+                        Text("Clipboard history").tag(DoubleTapAction.clipboard)
+                        Text("Snippets").tag(DoubleTapAction.snippets)
+                    }
+                    .frame(width: 180)
+                }
+            }
+            HelpNote(text: model.doubleTapWarning.isEmpty ? "Tap the chosen modifier twice, by itself, to run the action." : model.doubleTapWarning)
             FormRow(label: "Where are you:") {
                 Picker("", selection: model.bindPref(\.location)) {
                     ForEach(Preferences.locations, id: \.self) { Text($0).tag($0) }

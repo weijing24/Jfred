@@ -11,6 +11,9 @@ fi
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$bin_dir/Jfred" "$APP/Contents/MacOS/Jfred"
 cp Info.plist "$APP/Contents/Info.plist"
+if [ -f Resources/Jfred.sdef ]; then
+  cp Resources/Jfred.sdef "$APP/Contents/Resources/Jfred.sdef"
+fi
 if [ -f Resources/AppIcon.png ]; then
   ICONSET="$(mktemp -d)/AppIcon.iconset"
   mkdir -p "$ICONSET"

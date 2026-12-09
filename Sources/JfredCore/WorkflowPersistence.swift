@@ -63,6 +63,10 @@ public enum WorkflowSync {
                 }
                 if current.symbol != "puzzlepiece.extension" { merged.symbol = current.symbol }
                 if current.tint != WorkflowImporter.tint(for: item.bundleID) { merged.tint = current.tint }
+                // Saved variable values are user overrides (and previously
+                // imported defaults the user kept). They win over the defaults
+                // in a freshly read info.plist for the same key.
+                merged.variables = item.variables.merging(current.variables) { _, saved in saved }
                 workflows[index] = merged
             } else {
                 workflows.append(item)

@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 public enum WorkflowScriptLanguage: String, Codable, Sendable {
@@ -416,6 +417,179 @@ public struct WorkflowLogEntry: Sendable, Equatable {
     }
 }
 
+public struct WorkflowTextViewState: Sendable, Equatable, Codable {
+    public var text: String
+    public var isMarkdown: Bool
+    public var footer: String
+    public var inputFile: String
+    public var rerun: Double
+    public var behaviour: Int
+    public var query: String
+    public var variables: [String: String]
+    public var objectID: UUID
+    public var workflowID: UUID
+
+    public init(
+        text: String,
+        isMarkdown: Bool = true,
+        footer: String = "",
+        inputFile: String = "",
+        rerun: Double = 0,
+        behaviour: Int = 0,
+        query: String = "",
+        variables: [String: String] = [:],
+        objectID: UUID,
+        workflowID: UUID
+    ) {
+        self.text = text
+        self.isMarkdown = isMarkdown
+        self.footer = footer
+        self.inputFile = inputFile
+        self.rerun = rerun
+        self.behaviour = behaviour
+        self.query = query
+        self.variables = variables
+        self.objectID = objectID
+        self.workflowID = workflowID
+    }
+}
+
+public struct WorkflowGridViewItem: Sendable, Equatable, Codable, Identifiable {
+    public var id: String
+    public var title: String
+    public var subtitle: String
+    public var arg: String
+    public var iconPath: String
+    public var variables: [String: String]
+
+    public init(
+        id: String,
+        title: String = "",
+        subtitle: String = "",
+        arg: String = "",
+        iconPath: String = "",
+        variables: [String: String] = [:]
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.arg = arg
+        self.iconPath = iconPath
+        self.variables = variables
+    }
+}
+
+public struct WorkflowGridViewState: Sendable, Equatable, Codable {
+    public var items: [WorkflowGridViewItem]
+    public var columns: Int
+    public var aspectRatio: Double
+    public var footer: String
+    public var query: String
+    public var objectID: UUID
+    public var workflowID: UUID
+
+    public init(
+        items: [WorkflowGridViewItem],
+        columns: Int = 6,
+        aspectRatio: Double = 1,
+        footer: String = "",
+        query: String = "",
+        objectID: UUID,
+        workflowID: UUID
+    ) {
+        self.items = items
+        self.columns = columns
+        self.aspectRatio = aspectRatio
+        self.footer = footer
+        self.query = query
+        self.objectID = objectID
+        self.workflowID = workflowID
+    }
+}
+
+public struct WorkflowImageViewState: Sendable, Equatable, Codable {
+    public var path: String
+    public var title: String
+    public var subtitle: String
+    public var footer: String
+    public var objectID: UUID
+    public var workflowID: UUID
+
+    public init(path: String, title: String = "", subtitle: String = "", footer: String = "", objectID: UUID, workflowID: UUID) {
+        self.path = path
+        self.title = title
+        self.subtitle = subtitle
+        self.footer = footer
+        self.objectID = objectID
+        self.workflowID = workflowID
+    }
+}
+
+public struct WorkflowPDFViewState: Sendable, Equatable, Codable {
+    public var path: String
+    public var title: String
+    public var initialPage: Int
+    public var footer: String
+    public var objectID: UUID
+    public var workflowID: UUID
+
+    public init(path: String, title: String = "", initialPage: Int = 1, footer: String = "", objectID: UUID, workflowID: UUID) {
+        self.path = path
+        self.title = title
+        self.initialPage = initialPage
+        self.footer = footer
+        self.objectID = objectID
+        self.workflowID = workflowID
+    }
+}
+
+public enum WorkflowViewPresentation: Sendable, Equatable, Codable {
+    case text(WorkflowTextViewState)
+    case grid(WorkflowGridViewState)
+    case image(WorkflowImageViewState)
+    case pdf(WorkflowPDFViewState)
+}
+
+public struct WorkflowDebugEntry: Sendable, Equatable, Codable {
+    public var timestamp: Date
+    public var workflowID: UUID
+    public var objectID: UUID
+    public var objectTitle: String
+    public var message: String
+    public var query: String
+    public var variables: [String: String]
+
+    public init(
+        timestamp: Date = Date(),
+        workflowID: UUID,
+        objectID: UUID,
+        objectTitle: String,
+        message: String,
+        query: String,
+        variables: [String: String]
+    ) {
+        self.timestamp = timestamp
+        self.workflowID = workflowID
+        self.objectID = objectID
+        self.objectTitle = objectTitle
+        self.message = message
+        self.query = query
+        self.variables = variables
+    }
+
+    /// Multi-line text appended to the workflow run log.
+    public var formatted: String {
+        var lines = [message, "Query: \(query)"]
+        if !variables.isEmpty {
+            lines.append("Variables:")
+            for key in variables.keys.sorted() {
+                lines.append("\(key): \(variables[key] ?? "")")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
 public enum WorkflowEffect: Equatable, Sendable {
     case openURL(String)
     case openFile(String)
@@ -428,6 +602,10 @@ public enum WorkflowEffect: Equatable, Sendable {
     case writeFile(path: String, text: String)
     case terminal(String)
     case unsupported(String)
+    case presentView(WorkflowViewPresentation)
+    case debugLog(WorkflowDebugEntry)
+    case dispatchKeyCombo(keyCode: Int, modifiers: UInt, keyChar: String, count: Int)
+    case runExternalTrigger(workflowID: String, triggerID: String, argument: String)
 }
 
 public struct WorkflowFrame: Sendable, Equatable {
@@ -983,7 +1161,16 @@ public struct WorkflowEngine: Sendable {
 
         case .debug:
             let text = expanded(object.config[string: "text"].isEmpty ? query : object.config[string: "text"])
-            return Processed(log: log(text), effects: [.notification(title: "Workflow Debug", text: text)], next: next())
+            let shown = debugVariables(frame.variables, object: object)
+            let entry = WorkflowDebugEntry(
+                workflowID: workflow.id,
+                objectID: object.id,
+                objectTitle: object.title,
+                message: text,
+                query: query,
+                variables: shown
+            )
+            return Processed(log: log(entry.formatted), effects: [.debugLog(entry)], next: next())
 
         case .externalTrigger:
             return await callExternalTrigger(object, frame: frame, workflows: workflows, log: log)
@@ -993,10 +1180,80 @@ public struct WorkflowEngine: Sendable {
             return Processed(log: log("Alfred Automation Task not supported: \(task)", error: true), effects: [.unsupported("Automation Task: \(task)")], next: next())
 
         case .textView:
-            let text = readTextFile(object.config[string: "inputfile"]) ?? object.config[string: "text"]
-            return Processed(log: log(text), effects: [.largeType(text)], next: next())
+            let sourceQuery: String
+            if !object.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !object.scriptFile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let request = scriptRequest(for: object, arguments: frame.arguments, variables: variables, keyword: workflow.keyword)
+                let output = await runner.run(request)
+                let stdout = output.stdout.trimmingCharacters(in: .newlines)
+                sourceQuery = stdout.isEmpty ? query : stdout
+            } else {
+                sourceQuery = query
+            }
+            let textState = textViewState(object, query: sourceQuery, variables: variables)
+            return Processed(log: log(textState.text), effects: [.presentView(.text(textState))], next: [])
 
-        case .userInterface, .userInterfaceImage, .userInterfaceGrid, .userInterfacePDF, .unknown:
+        case .gridView:
+            let sourceQuery: String
+            if !object.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !object.scriptFile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let request = scriptRequest(for: object, arguments: frame.arguments, variables: variables, keyword: workflow.keyword)
+                let output = await runner.run(request)
+                let stdout = output.stdout.trimmingCharacters(in: .newlines)
+                sourceQuery = stdout.isEmpty ? query : stdout
+            } else {
+                sourceQuery = query
+            }
+            let gridState = gridViewState(object, query: sourceQuery, variables: variables)
+            return Processed(log: log("\(gridState.items.count) items"), effects: [.presentView(.grid(gridState))], next: [])
+
+        case .imageView:
+            let imageState = imageViewState(object, query: query, variables: variables)
+            return Processed(log: log(imageState.path), effects: [.presentView(.image(imageState))], next: [])
+
+        case .pdfView:
+            let pdfState = pdfViewState(object, query: query, variables: variables)
+            return Processed(log: log(pdfState.path), effects: [.presentView(.pdf(pdfState))], next: [])
+
+        case .replace:
+            let what = expanded(configString(object, present: "replacewhat", fallback: "matchstring"))
+            let replacement = expanded(configString(object, present: "replacewith", fallback: "replacestring"))
+            let mode = object.config["replacemode"] != nil ? object.config[integer: "replacemode"] : object.config[integer: "matchmode"]
+            let caseSensitive = replaceCaseSensitive(object)
+            let multiline = object.config["regexmultiline"]?.boolValue ?? false
+            let output = Self.replace(query, what: what, with: replacement, regex: mode == 1, caseSensitive: caseSensitive, multiline: multiline)
+            let failed = mode == 1 && !what.isEmpty && (try? NSRegularExpression(pattern: what)) == nil
+            return Processed(log: log(output, error: failed), effects: [], next: next([output]))
+
+        case .transform:
+            let transformed = Self.transform(query, mode: transformMode(object))
+            return Processed(log: log(transformed), effects: [], next: next([transformed]))
+
+        case .split:
+            let parts = splitParts(query, object: object)
+            if splitWritesVariables(object) {
+                var outputVariables = variables
+                for (index, part) in parts.enumerated() {
+                    outputVariables["split\(index + 1)"] = part
+                }
+                let detail = parts.joined(separator: ", ")
+                return Processed(log: log(detail), effects: [], next: next(variables: outputVariables))
+            }
+            return Processed(log: log(parts.joined(separator: ", ")), effects: [], next: next(parts))
+
+        case .dispatchKeyCombo:
+            let keyCode = object.config["keycode"]?.intValue ?? object.config[integer: "key"]
+            let modifiers = UInt(truncatingIfNeeded: object.config["keymod"]?.intValue ?? object.config["mod"]?.intValue ?? 0)
+            let keyChar = expanded(firstConfig(object, "keychar", "keystring", "hotstring"))
+            let rawCount = object.config["count"]?.intValue ?? object.config["repeat"]?.intValue ?? 1
+            let count = max(1, rawCount)
+            return Processed(
+                log: log(keyChar.isEmpty ? "key \(keyCode)" : keyChar),
+                effects: [.dispatchKeyCombo(keyCode: keyCode, modifiers: modifiers, keyChar: keyChar, count: count)],
+                next: next()
+            )
+
+        case .unknown:
             return Processed(log: log("Unsupported object \(object.type)", error: true), effects: [], next: next())
         }
     }
@@ -1007,21 +1264,39 @@ public struct WorkflowEngine: Sendable {
         workflows: [Workflow],
         log: (String, String, Bool) -> WorkflowLogEntry
     ) async -> Processed {
-        let triggerID = WorkflowTemplate.expand(object.config[string: "triggerid"], query: frame.query, variables: frame.variables)
+        let triggerID = WorkflowTemplate.expand(firstConfig(object, "externaltriggerid", "triggerid"), query: frame.query, variables: frame.variables)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let bundle = WorkflowTemplate.expand(object.config[string: "workflowbundleid"], query: frame.query, variables: frame.variables)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let workflowID = WorkflowTemplate.expand(object.config[string: "workflowid"], query: frame.query, variables: frame.variables)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let passVariables = object.config["passthroughvars"]?.boolValue ?? true
+        let passArgument = object.config["passinputasargument"]?.boolValue ?? true
+        let argument = passArgument ? frame.query : ""
+        let effectWorkflowID: String
+        if !bundle.isEmpty, bundle != "self" {
+            effectWorkflowID = bundle
+        } else if bundle.isEmpty, !workflowID.isEmpty {
+            effectWorkflowID = workflowID
+        } else {
+            effectWorkflowID = workflow.bundleID
+        }
+        let lookupID = bundle.isEmpty ? workflowID : (bundle == "self" ? "" : bundle)
         guard frame.callDepth + 1 < Self.maxExternalTriggerDepth else {
             return Processed(log: log("Stopped after \(Self.maxExternalTriggerDepth) external trigger calls.", "", true), effects: [], next: [])
         }
-        guard let target = externalWorkflow(id: workflowID, in: workflows) else {
-            return Processed(log: log("External workflow \(workflowID) was not found", "", true), effects: [], next: [])
+        let unresolved = Processed(
+            log: log("External trigger \(triggerID)", "", false),
+            effects: [.runExternalTrigger(workflowID: effectWorkflowID, triggerID: triggerID, argument: argument)],
+            next: []
+        )
+        guard let target = externalWorkflow(id: lookupID, in: workflows) else {
+            return unresolved
         }
         guard let input = target.objects.first(where: { object in
             object.kind == .externalTriggerInput && object.config[string: "triggerid"] == triggerID
         }) else {
-            return Processed(log: log("External trigger \(triggerID) was not found", "", true), effects: [], next: [])
+            return unresolved
         }
         var variables = target.resolvedVariables
         if passVariables {
@@ -1107,10 +1382,545 @@ public struct WorkflowEngine: Sendable {
         return nil
     }
 
-    private func readTextFile(_ relativePath: String) -> String? {
-        guard !relativePath.isEmpty else { return nil }
-        let url = relativePath.hasPrefix("/") ? URL(fileURLWithPath: relativePath) : rootURL.appendingPathComponent(relativePath)
-        return try? String(contentsOf: url, encoding: .utf8)
+    private func readTextFile(_ path: String) -> String? {
+        guard !path.isEmpty else { return nil }
+        return try? String(contentsOf: URL(fileURLWithPath: path), encoding: .utf8)
+    }
+
+    private func resolveWorkflowPath(_ raw: String, query: String, variables: [String: String]) -> String {
+        let expanded = WorkflowTemplate.expand(raw, query: query, variables: variables, rootURL: rootURL)
+        let trimmed = expanded.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let tilde = (trimmed as NSString).expandingTildeInPath
+        if tilde.hasPrefix("/") || tilde.hasPrefix("http://") || tilde.hasPrefix("https://") { return tilde }
+        return rootURL.appendingPathComponent(tilde).path
+    }
+
+    private func firstConfig(_ object: WorkflowObject, _ keys: String...) -> String {
+        for key in keys where object.config[key] != nil {
+            return object.config[string: key]
+        }
+        return ""
+    }
+
+    private func configString(_ object: WorkflowObject, present key: String, fallback: String) -> String {
+        if object.config[key] != nil { return object.config[string: key] }
+        return object.config[string: fallback]
+    }
+
+    private enum DebugScope {
+        case none
+        case useful
+        case all
+    }
+
+    private func debugVariables(_ variables: [String: String], object: WorkflowObject) -> [String: String] {
+        switch debugScope(object) {
+        case .none:
+            return [:]
+        case .all:
+            return variables
+        case .useful:
+            return variables.filter { !$0.key.hasPrefix("alfred_") }
+        }
+    }
+
+    private func debugScope(_ object: WorkflowObject) -> DebugScope {
+        if object.config["allvariables"]?.boolValue == true { return .all }
+        if let named = object.config["variables"]?.stringValue?.lowercased() {
+            switch named {
+            case "all", "allvariables": return .all
+            case "none", "off": return .none
+            case "useful", "usefulvariables": return .useful
+            default: break
+            }
+        }
+        if let mode = object.config["variablemode"]?.intValue {
+            return debugScope(mode: mode)
+        }
+        if let raw = object.config["variables"], raw.stringValue?.allSatisfy(\.isNumber) == true, let mode = raw.intValue {
+            return debugScope(mode: mode)
+        }
+        return .useful
+    }
+
+    private func debugScope(mode: Int) -> DebugScope {
+        switch mode {
+        case 0: return .none
+        case 2: return .all
+        default: return .useful
+        }
+    }
+
+    private func textViewState(_ object: WorkflowObject, query: String, variables: [String: String]) -> WorkflowTextViewState {
+        let inputFile = resolveWorkflowPath(object.config[string: "inputfile"], query: query, variables: variables)
+        let json = jsonObject(query)
+        let text: String
+        if json?["response"] != nil {
+            text = stringValue(json?["response"])
+        } else if let fileText = readTextFile(inputFile) {
+            text = fileText
+        } else {
+            let configured = WorkflowTemplate.expand(object.config[string: "text"], query: query, variables: variables, rootURL: rootURL)
+            text = configured.isEmpty ? query : configured
+        }
+        let footer: String
+        if let json, json["footer"] != nil {
+            footer = stringValue(json["footer"])
+        } else {
+            footer = WorkflowTemplate.expand(object.config[string: "footer"], query: query, variables: variables, rootURL: rootURL)
+        }
+        let behaviour: Int
+        if let json, json["behaviour"] != nil {
+            behaviour = intValue(json["behaviour"]) ?? object.config[integer: "behaviour"]
+        } else {
+            behaviour = object.config[integer: "behaviour"]
+        }
+        let rerun: Double
+        if let json, json["rerun"] != nil {
+            rerun = doubleValue(json["rerun"]) ?? 0
+        } else {
+            rerun = max(0, object.config["rerun"]?.doubleValue ?? 0)
+        }
+        let markdown: Bool
+        if let json, let flag = boolValue(json["markdown"]) {
+            markdown = flag
+        } else if object.config["markdown"] != nil {
+            markdown = object.config["markdown"]?.boolValue ?? true
+        } else if let format = object.config["format"]?.stringValue?.lowercased(), format == "plain" || format == "text" {
+            markdown = false
+        } else {
+            markdown = true
+        }
+        var merged = variables
+        if let json {
+            merged.merge(stringMap(json["variables"])) { _, new in new }
+        }
+        return WorkflowTextViewState(
+            text: text,
+            isMarkdown: markdown,
+            footer: footer,
+            inputFile: inputFile,
+            rerun: rerun,
+            behaviour: behaviour,
+            query: query,
+            variables: merged,
+            objectID: object.id,
+            workflowID: workflow.id
+        )
+    }
+
+    private func gridViewState(_ object: WorkflowObject, query: String, variables: [String: String]) -> WorkflowGridViewState {
+        let json = jsonObject(query)
+        let items: [WorkflowGridViewItem]
+        if let rows = json?["items"] as? [Any] {
+            items = gridItems(fromJSON: rows, query: query, variables: variables)
+        } else if let configured = configuredGridItems(object, query: query, variables: variables), !configured.isEmpty {
+            items = configured
+        } else {
+            let source = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? firstConfig(object, "path", "directory", "folder")
+                : query
+            items = gridItems(fromPaths: source, query: query, variables: variables)
+        }
+        var columns = object.config["columns"]?.intValue ?? 0
+        if columns <= 0 { columns = 6 }
+        var aspect = aspectRatio(from: object.config["aspectratio"] ?? object.config["aspect"]) ?? 1
+        var footer = WorkflowTemplate.expand(object.config[string: "footer"], query: query, variables: variables, rootURL: rootURL)
+        if let json {
+            if let value = intValue(json["columns"]), value > 0 { columns = value }
+            if json["aspectratio"] != nil || json["aspect"] != nil {
+                aspect = aspectRatio(fromAny: json["aspectratio"] ?? json["aspect"]) ?? aspect
+            }
+            if json["footer"] != nil { footer = stringValue(json["footer"]) }
+        }
+        return WorkflowGridViewState(
+            items: items,
+            columns: columns,
+            aspectRatio: aspect,
+            footer: footer,
+            query: query,
+            objectID: object.id,
+            workflowID: workflow.id
+        )
+    }
+
+    private func configuredGridItems(_ object: WorkflowObject, query: String, variables: [String: String]) -> [WorkflowGridViewItem]? {
+        guard let value = object.config["items"] else { return nil }
+        if let text = value.stringValue {
+            let trimmed = WorkflowTemplate.expand(text, query: query, variables: variables, rootURL: rootURL)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            if let object = jsonObject(trimmed), let rows = object["items"] as? [Any] {
+                return gridItems(fromJSON: rows, query: query, variables: variables)
+            }
+            if let data = trimmed.data(using: .utf8), let rows = try? JSONSerialization.jsonObject(with: data) as? [Any] {
+                return gridItems(fromJSON: rows, query: query, variables: variables)
+            }
+            return nil
+        }
+        if let rows = value.arrayValue {
+            return gridItems(fromJSON: rows.map(\.anyValue), query: query, variables: variables)
+        }
+        return nil
+    }
+
+    private func gridItems(fromJSON rows: [Any], query: String, variables: [String: String]) -> [WorkflowGridViewItem] {
+        var items: [WorkflowGridViewItem] = []
+        for (index, row) in rows.enumerated() {
+            guard let object = row as? [String: Any] else { continue }
+            let uid = stringValue(object["uid"])
+            items.append(WorkflowGridViewItem(
+                id: uid.isEmpty ? "\(index)" : uid,
+                title: stringValue(object["title"]),
+                subtitle: stringValue(object["subtitle"]),
+                arg: argumentString(object["arg"]),
+                iconPath: iconPath(object["icon"], query: query, variables: variables),
+                variables: stringMap(object["variables"])
+            ))
+        }
+        return items
+    }
+
+    private func gridItems(fromPaths text: String, query: String, variables: [String: String]) -> [WorkflowGridViewItem] {
+        let lines = text.split(whereSeparator: \.isNewline).map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        var items: [WorkflowGridViewItem] = []
+        for line in lines {
+            let path = resolveWorkflowPath(line, query: query, variables: variables)
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else { continue }
+            if isDirectory.boolValue {
+                let folder = URL(fileURLWithPath: path, isDirectory: true)
+                let children = (try? FileManager.default.contentsOfDirectory(
+                    at: folder,
+                    includingPropertiesForKeys: [.isRegularFileKey],
+                    options: [.skipsHiddenFiles]
+                )) ?? []
+                let files = children.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+                for file in files {
+                    var childDirectory: ObjCBool = false
+                    guard FileManager.default.fileExists(atPath: file.path, isDirectory: &childDirectory), !childDirectory.boolValue else { continue }
+                    items.append(gridFileItem(file.path))
+                }
+            } else {
+                items.append(gridFileItem(path))
+            }
+        }
+        return items
+    }
+
+    private func gridFileItem(_ path: String) -> WorkflowGridViewItem {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        return WorkflowGridViewItem(id: path, title: name, subtitle: path, arg: path, iconPath: path)
+    }
+
+    private func imageViewState(_ object: WorkflowObject, query: String, variables: [String: String]) -> WorkflowImageViewState {
+        let json = jsonObject(query)
+        let dynamic = json != nil && (json?["path"] != nil || json?["image"] != nil || json?["file"] != nil)
+        let rawPath = dynamic ? firstJSONString(json, "path", "image", "file") : {
+            let configured = firstConfig(object, "image", "path", "file")
+            return configured.isEmpty ? query : configured
+        }()
+        let title = dynamic && json?["title"] != nil
+            ? stringValue(json?["title"])
+            : WorkflowTemplate.expand(object.config[string: "title"], query: query, variables: variables, rootURL: rootURL)
+        let subtitleSource = dynamic && (json?["subtitle"] != nil || json?["subtext"] != nil)
+            ? firstJSONString(json, "subtitle", "subtext")
+            : {
+                let subtitle = object.config[string: "subtitle"]
+                return subtitle.isEmpty ? object.config[string: "subtext"] : subtitle
+            }()
+        let subtitle = dynamic && (json?["subtitle"] != nil || json?["subtext"] != nil)
+            ? subtitleSource
+            : WorkflowTemplate.expand(subtitleSource, query: query, variables: variables, rootURL: rootURL)
+        let footer = dynamic && json?["footer"] != nil
+            ? stringValue(json?["footer"])
+            : WorkflowTemplate.expand(object.config[string: "footer"], query: query, variables: variables, rootURL: rootURL)
+        return WorkflowImageViewState(
+            path: resolveWorkflowPath(rawPath, query: query, variables: variables),
+            title: title,
+            subtitle: subtitle,
+            footer: footer,
+            objectID: object.id,
+            workflowID: workflow.id
+        )
+    }
+
+    private func pdfViewState(_ object: WorkflowObject, query: String, variables: [String: String]) -> WorkflowPDFViewState {
+        let json = jsonObject(query)
+        let dynamic = json != nil && (json?["path"] != nil || json?["pdf"] != nil || json?["file"] != nil)
+        let rawPath = dynamic ? firstJSONString(json, "path", "pdf", "file") : {
+            let configured = firstConfig(object, "path", "pdf", "file")
+            return configured.isEmpty ? query : configured
+        }()
+        let title = dynamic && json?["title"] != nil
+            ? stringValue(json?["title"])
+            : WorkflowTemplate.expand(object.config[string: "title"], query: query, variables: variables, rootURL: rootURL)
+        let footer = dynamic && json?["footer"] != nil
+            ? stringValue(json?["footer"])
+            : WorkflowTemplate.expand(object.config[string: "footer"], query: query, variables: variables, rootURL: rootURL)
+        let page: Int
+        if let json, json["page"] != nil || json["initialpage"] != nil || json["initialPage"] != nil {
+            page = intValue(json["page"] ?? json["initialpage"] ?? json["initialPage"]) ?? 1
+        } else if object.config["page"] != nil || object.config["initialpage"] != nil {
+            page = object.config["page"]?.intValue ?? object.config["initialpage"]?.intValue ?? 1
+        } else {
+            page = 1
+        }
+        return WorkflowPDFViewState(
+            path: resolveWorkflowPath(rawPath, query: query, variables: variables),
+            title: title,
+            initialPage: page,
+            footer: footer,
+            objectID: object.id,
+            workflowID: workflow.id
+        )
+    }
+
+    private func replaceCaseSensitive(_ object: WorkflowObject) -> Bool {
+        if object.config["casesensitive"] != nil {
+            return object.config["casesensitive"]?.boolValue ?? true
+        }
+        if object.config["regexcaseinsensitive"] != nil {
+            return object.config["regexcaseinsensitive"]?.boolValue != true
+        }
+        return true
+    }
+
+    private func transformMode(_ object: WorkflowObject) -> Int {
+        for key in ["transform", "mode"] {
+            guard let value = object.config[key] else { continue }
+            if let name = value.stringValue?.lowercased(), let mapped = Self.transformMode(named: name) {
+                return mapped
+            }
+            if value.stringValue?.allSatisfy(\.isNumber) == true, let number = value.intValue {
+                return number
+            }
+        }
+        return object.config[integer: "type"]
+    }
+
+    private func splitParts(_ query: String, object: WorkflowObject) -> [String] {
+        var delimiter = firstConfig(object, "delimiter", "splitter", "separator")
+        if delimiter.isEmpty { delimiter = "," }
+        delimiter = unescapeDelimiter(delimiter)
+        let trim = object.config["trim"]?.boolValue ?? true
+        let discardEmpty = object.config["discardempty"]?.boolValue
+            ?? object.config["removeempty"]?.boolValue
+            ?? object.config["skipempty"]?.boolValue
+            ?? true
+        var parts = query.components(separatedBy: delimiter)
+        if trim {
+            parts = parts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        }
+        if discardEmpty {
+            parts = parts.filter { !$0.isEmpty }
+        }
+        return parts
+    }
+
+    private func splitWritesVariables(_ object: WorkflowObject) -> Bool {
+        if let text = object.config["output"]?.stringValue?.lowercased(), text.hasPrefix("var") { return true }
+        if let text = object.config["outputas"]?.stringValue?.lowercased(), text.hasPrefix("var") { return true }
+        if object.config["output"]?.intValue == 1 { return true }
+        if object.config["outputmode"]?.intValue == 1 { return true }
+        if object.config["outputas"]?.intValue == 1 { return true }
+        return false
+    }
+
+    private func unescapeDelimiter(_ raw: String) -> String {
+        switch raw {
+        case "\\n": return "\n"
+        case "\\t": return "\t"
+        case "\\r": return "\r"
+        default: return raw
+        }
+    }
+
+    private static func replace(
+        _ input: String,
+        what: String,
+        with replacement: String,
+        regex: Bool,
+        caseSensitive: Bool,
+        multiline: Bool
+    ) -> String {
+        guard !what.isEmpty else { return input }
+        if !regex {
+            var options: String.CompareOptions = []
+            if !caseSensitive { options.insert(.caseInsensitive) }
+            return input.replacingOccurrences(of: what, with: replacement, options: options)
+        }
+        var options: NSRegularExpression.Options = []
+        if !caseSensitive { options.insert(.caseInsensitive) }
+        if multiline { options.insert(.anchorsMatchLines) }
+        guard let expression = try? NSRegularExpression(pattern: what, options: options) else { return input }
+        let range = NSRange(input.startIndex..., in: input)
+        return expression.stringByReplacingMatches(in: input, range: range, withTemplate: replacement)
+    }
+
+    private static func transform(_ input: String, mode: Int) -> String {
+        switch mode {
+        case 0:
+            return input.trimmingCharacters(in: .whitespacesAndNewlines)
+        case 1:
+            return input.uppercased()
+        case 2:
+            return input.lowercased()
+        case 3:
+            return input.capitalized
+        case 4:
+            return input.applyingTransform(.stripDiacritics, reverse: false) ?? input
+        case 5:
+            return String(input.filter { $0.isLetter || $0.isNumber })
+        case 6:
+            return String(input.reversed())
+        case 7:
+            var allowed = CharacterSet.alphanumerics
+            allowed.insert(charactersIn: "-_.~")
+            return input.addingPercentEncoding(withAllowedCharacters: allowed) ?? input
+        case 8:
+            return input.removingPercentEncoding ?? input
+        case 9:
+            return input
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+                .replacingOccurrences(of: "\"", with: "&quot;")
+                .replacingOccurrences(of: "'", with: "&apos;")
+        default:
+            return input
+        }
+    }
+
+    private static func transformMode(named: String) -> Int? {
+        switch named.replacingOccurrences(of: " ", with: "") {
+        case "trim", "trimwhitespace": return 0
+        case "uppercase", "upper": return 1
+        case "lowercase", "lower": return 2
+        case "capitalize", "capitalise", "capitalized": return 3
+        case "stripdiacritics", "diacritics": return 4
+        case "stripnonalphanumeric", "nonalphanumeric": return 5
+        case "reverse": return 6
+        case "urlencode", "encodeurl": return 7
+        case "urldecode", "decodeurl": return 8
+        case "htmlescape", "xmlescape", "html", "xml", "html/xmlescape": return 9
+        default: return nil
+        }
+    }
+
+    private func jsonObject(_ text: String) -> [String: Any]? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.first == "{", let data = trimmed.data(using: .utf8) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    private func firstJSONString(_ object: [String: Any]?, _ keys: String...) -> String {
+        guard let object else { return "" }
+        for key in keys where object[key] != nil {
+            return stringValue(object[key])
+        }
+        return ""
+    }
+
+    private func stringValue(_ value: Any?) -> String {
+        if let text = value as? String { return text }
+        if let number = value as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue ? "true" : "false" }
+            if number.doubleValue.rounded() == number.doubleValue, abs(number.doubleValue) < Double(Int.max) {
+                return String(number.intValue)
+            }
+            return number.stringValue
+        }
+        return ""
+    }
+
+    private func boolValue(_ value: Any?) -> Bool? {
+        if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() {
+            return number.boolValue
+        }
+        if let text = value as? String {
+            switch text.lowercased() {
+            case "true", "yes", "1": return true
+            case "false", "no", "0": return false
+            default: return nil
+            }
+        }
+        return nil
+    }
+
+    private func intValue(_ value: Any?) -> Int? {
+        if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+            return number.intValue
+        }
+        if let text = value as? String { return Int(text) }
+        return nil
+    }
+
+    private func doubleValue(_ value: Any?) -> Double? {
+        if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+            return number.doubleValue
+        }
+        if let text = value as? String { return Double(text) }
+        return nil
+    }
+
+    private func argumentString(_ value: Any?) -> String {
+        if let text = value as? String { return text }
+        if let rows = value as? [Any] {
+            return rows.map { stringValue($0) }.filter { !$0.isEmpty }.joined(separator: "\n")
+        }
+        return stringValue(value)
+    }
+
+    private func stringMap(_ value: Any?) -> [String: String] {
+        guard let object = value as? [String: Any] else { return [:] }
+        var result: [String: String] = [:]
+        for (key, raw) in object {
+            if let number = raw as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() {
+                result[key] = number.boolValue ? "1" : "0"
+            } else {
+                result[key] = argumentString(raw)
+            }
+        }
+        return result
+    }
+
+    private func iconPath(_ value: Any?, query: String, variables: [String: String]) -> String {
+        let raw: String
+        if let object = value as? [String: Any] {
+            raw = stringValue(object["path"])
+        } else {
+            raw = stringValue(value)
+        }
+        guard !raw.isEmpty else { return "" }
+        return resolveWorkflowPath(raw, query: query, variables: variables)
+    }
+
+    private func aspectRatio(from value: WorkflowValue?) -> Double? {
+        guard let value else { return nil }
+        if let text = value.stringValue, text.contains(":") { return ratio(text) }
+        if let number = value.doubleValue, number > 0 { return number }
+        return nil
+    }
+
+    private func aspectRatio(fromAny value: Any?) -> Double? {
+        if let text = value as? String {
+            if text.contains(":") { return ratio(text) }
+            guard let number = Double(text), number > 0 else { return nil }
+            return number
+        }
+        if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue > 0 {
+            return number.doubleValue
+        }
+        return nil
+    }
+
+    private func ratio(_ text: String) -> Double? {
+        let parts = text.split(separator: ":")
+        guard parts.count == 2, let width = Double(parts[0]), let height = Double(parts[1]), height != 0 else { return nil }
+        let value = width / height
+        return value > 0 ? value : nil
     }
 }
 

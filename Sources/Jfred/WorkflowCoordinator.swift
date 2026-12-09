@@ -49,6 +49,29 @@ final class WorkflowCoordinator {
     weak var host: (any WorkflowHost)?
     /// Republish launcher rows after a filter finishes or a modifier chord changes.
     var onChange: (() -> Void)?
+    @ObservationIgnored weak var editor: (any WorkflowEditing)?
+
+    var workflowDebugEntries: [WorkflowDebugEntry] = []
+    var workflowDebugLogs: [String] = []
+    var activeWorkflowView: WorkflowViewPresentation?
+    var workflowGridFilter = ""
+    var workflowGridSelection = 0
+    var workflowImageScale: Double = 1
+    var workflowImageOffsetWidth: Double = 0
+    var workflowImageOffsetHeight: Double = 0
+    var workflowImageFit = true
+    var workflowPDFPage = 1
+    var workflowPDFPageCount = 1
+    var workflowPDFContinuous = true
+    var workflowPDFZoom: Double = 0
+    var workflowViewRerunDeadline: Date?
+    var workflowViewRefreshing = false
+    var launcherDragActive = false
+    var selectedWorkflowObjectIDs: Set<UUID> = []
+    var workflowClipboard: WorkflowCanvasClipboard?
+    @ObservationIgnored let workflowUndoManager = UndoManager()
+    var workflowUndoGeneration = 0
+    @ObservationIgnored var workflowViewRerun: Task<Void, Never>?
 
     var rerunDelayScale: Double
     var clock: WorkflowClock

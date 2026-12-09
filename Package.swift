@@ -35,6 +35,7 @@ let package = Package(
                 .linkedFramework("ImageIO"),
                 .linkedFramework("QuickLookUI"),
                 .linkedFramework("Quartz"),
+                .linkedFramework("PDFKit"),
             ]
         ),
         .testTarget(

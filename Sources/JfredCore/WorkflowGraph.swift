@@ -257,10 +257,13 @@ public enum WorkflowObjectKind: String, Codable, CaseIterable, Sendable {
     case universalAction
     case automationTask
     case textView
-    case userInterface
-    case userInterfaceImage
-    case userInterfaceGrid
-    case userInterfacePDF
+    case gridView
+    case imageView
+    case pdfView
+    case replace
+    case transform
+    case split
+    case dispatchKeyCombo
     case unknown
 
     public init(rawType: String) {
@@ -294,9 +297,13 @@ public enum WorkflowObjectKind: String, Codable, CaseIterable, Sendable {
         case "alfred.workflow.trigger.universalaction": self = .universalAction
         case "alfred.workflow.automation.task": self = .automationTask
         case "alfred.workflow.userinterface.text": self = .textView
-        case "alfred.workflow.userinterface.image": self = .userInterfaceImage
-        case "alfred.workflow.userinterface.grid": self = .userInterfaceGrid
-        case "alfred.workflow.userinterface.pdf": self = .userInterfacePDF
+        case "alfred.workflow.userinterface.grid": self = .gridView
+        case "alfred.workflow.userinterface.image": self = .imageView
+        case "alfred.workflow.userinterface.pdf": self = .pdfView
+        case "alfred.workflow.utility.replace": self = .replace
+        case "alfred.workflow.utility.transform": self = .transform
+        case "alfred.workflow.utility.split": self = .split
+        case "alfred.workflow.output.dispatchkeycombo": self = .dispatchKeyCombo
         default: self = .unknown
         }
     }
@@ -331,9 +338,13 @@ public enum WorkflowObjectKind: String, Codable, CaseIterable, Sendable {
         case .universalAction: return "alfred.workflow.trigger.universalaction"
         case .automationTask: return "alfred.workflow.automation.task"
         case .textView: return "alfred.workflow.userinterface.text"
-        case .userInterface, .userInterfaceImage: return "alfred.workflow.userinterface.image"
-        case .userInterfaceGrid: return "alfred.workflow.userinterface.grid"
-        case .userInterfacePDF: return "alfred.workflow.userinterface.pdf"
+        case .gridView: return "alfred.workflow.userinterface.grid"
+        case .imageView: return "alfred.workflow.userinterface.image"
+        case .pdfView: return "alfred.workflow.userinterface.pdf"
+        case .replace: return "alfred.workflow.utility.replace"
+        case .transform: return "alfred.workflow.utility.transform"
+        case .split: return "alfred.workflow.utility.split"
+        case .dispatchKeyCombo: return "alfred.workflow.output.dispatchkeycombo"
         case .unknown: return ""
         }
     }
@@ -368,7 +379,13 @@ public enum WorkflowObjectKind: String, Codable, CaseIterable, Sendable {
         case .universalAction: return "Universal Action"
         case .automationTask: return "Automation Task"
         case .textView: return "Text View"
-        case .userInterface, .userInterfaceImage, .userInterfaceGrid, .userInterfacePDF: return "UI Object"
+        case .gridView: return "Grid View"
+        case .imageView: return "Image View"
+        case .pdfView: return "PDF View"
+        case .replace: return "Replace"
+        case .transform: return "Transform"
+        case .split: return "Split Arg"
+        case .dispatchKeyCombo: return "Dispatch Key Combo"
         case .unknown: return "Object"
         }
     }
@@ -403,7 +420,13 @@ public enum WorkflowObjectKind: String, Codable, CaseIterable, Sendable {
         case .universalAction: return "text.cursor"
         case .automationTask: return "gearshape.2"
         case .textView: return "text.alignleft"
-        case .userInterface, .userInterfaceImage, .userInterfaceGrid, .userInterfacePDF: return "rectangle.on.rectangle"
+        case .gridView: return "square.grid.3x3"
+        case .imageView: return "photo"
+        case .pdfView: return "doc.richtext"
+        case .replace: return "arrow.left.arrow.right"
+        case .transform: return "textformat"
+        case .split: return "scissors"
+        case .dispatchKeyCombo: return "keyboard"
         case .unknown: return "questionmark.square.dashed"
         }
     }
@@ -414,6 +437,15 @@ public enum WorkflowObjectKind: String, Codable, CaseIterable, Sendable {
         default: return false
         }
     }
+}
+
+extension WorkflowObjectKind {
+    /// Spellings used before the user-interface kind was split. Equality checks
+    /// and the object palette still refer to these names.
+    public static var userInterface: WorkflowObjectKind { .imageView }
+    public static var userInterfaceImage: WorkflowObjectKind { .imageView }
+    public static var userInterfaceGrid: WorkflowObjectKind { .gridView }
+    public static var userInterfacePDF: WorkflowObjectKind { .pdfView }
 }
 
 /// Popup order from Alfred 5's Hotkey and Universal Action configuration nibs.
@@ -840,6 +872,148 @@ public struct WorkflowConnection: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public enum WorkflowUserConfigType: String, Codable, CaseIterable, Sendable {
+    case textfield
+    case textarea
+    case checkbox
+    case popupbutton
+    case filepicker
+    case slider
+}
+
+public struct WorkflowUserConfigPair: Codable, Equatable, Sendable {
+    public var label: String
+    public var value: String
+
+    public init(label: String, value: String) {
+        self.label = label
+        self.value = value
+    }
+}
+
+/// One row of Alfred `userconfigurationconfig`. `environmentDefault` is the
+/// string Alfred puts on the environment (`1`/`0` for checkboxes, a number
+/// for sliders). It is nil when the field has no default, so an empty text
+/// default still overrides a missing one.
+public struct WorkflowUserConfigField: Codable, Equatable, Sendable, Identifiable {
+    public var type: WorkflowUserConfigType
+    public var label: String
+    public var description: String
+    public var variable: String
+    public var required: Bool
+    public var defaultValue: String
+    public var environmentDefault: String?
+    public var placeholder: String
+    public var pairs: [WorkflowUserConfigPair]
+    public var filterMode: Int
+    public var minValue: Double
+    public var maxValue: Double
+    public var markerCount: Int
+    public var onlyStopOnMarkers: Bool
+    public var checkboxText: String
+    public var verticalSize: Int
+    public var trim: Bool
+
+    public var id: String {
+        variable.isEmpty ? "\(type.rawValue):\(label)" : variable
+    }
+
+    public init(
+        type: WorkflowUserConfigType,
+        label: String = "",
+        description: String = "",
+        variable: String = "",
+        required: Bool = false,
+        defaultValue: String = "",
+        environmentDefault: String? = nil,
+        placeholder: String = "",
+        pairs: [WorkflowUserConfigPair] = [],
+        filterMode: Int = 0,
+        minValue: Double = 0,
+        maxValue: Double = 0,
+        markerCount: Int = 0,
+        onlyStopOnMarkers: Bool = false,
+        checkboxText: String = "",
+        verticalSize: Int = 0,
+        trim: Bool = false
+    ) {
+        self.type = type
+        self.label = label
+        self.description = description
+        self.variable = variable
+        self.required = required
+        self.defaultValue = defaultValue
+        self.environmentDefault = environmentDefault
+        self.placeholder = placeholder
+        self.pairs = pairs
+        self.filterMode = filterMode
+        self.minValue = minValue
+        self.maxValue = maxValue
+        self.markerCount = markerCount
+        self.onlyStopOnMarkers = onlyStopOnMarkers
+        self.checkboxText = checkboxText
+        self.verticalSize = verticalSize
+        self.trim = trim
+    }
+
+    public init?(value: WorkflowValue) {
+        guard let field = value.objectValue else { return nil }
+        let rawType = field[string: "type"].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let type = WorkflowUserConfigType(rawValue: rawType) else { return nil }
+        let config = field.object("config")
+        let parsedDefault = Self.defaultString(type: type, config: config)
+        self.init(
+            type: type,
+            label: field[string: "label"],
+            description: field[string: "description"],
+            variable: field[string: "variable"].trimmingCharacters(in: .whitespacesAndNewlines),
+            required: config["required"]?.boolValue ?? field["required"]?.boolValue ?? false,
+            defaultValue: parsedDefault ?? "",
+            environmentDefault: parsedDefault,
+            placeholder: config[string: "placeholder"],
+            pairs: Self.pairs(from: config["pairs"]),
+            filterMode: config["filtermode"]?.intValue ?? config["filterMode"]?.intValue ?? 0,
+            minValue: config["minvalue"]?.doubleValue ?? config["minValue"]?.doubleValue ?? 0,
+            maxValue: config["maxvalue"]?.doubleValue ?? config["maxValue"]?.doubleValue ?? 0,
+            markerCount: config["markercount"]?.intValue ?? config["markerCount"]?.intValue ?? 0,
+            onlyStopOnMarkers: config["onlystoponmarkers"]?.boolValue ?? config["onlyStopOnMarkers"]?.boolValue ?? false,
+            checkboxText: config[string: "text"],
+            verticalSize: config["verticalsize"]?.intValue ?? config["verticalSize"]?.intValue ?? 0,
+            trim: config["trim"]?.boolValue ?? false
+        )
+    }
+
+    private static func pairs(from value: WorkflowValue?) -> [WorkflowUserConfigPair] {
+        guard let rows = value?.arrayValue else { return [] }
+        return rows.compactMap { row in
+            if let parts = row.arrayValue, parts.count >= 2 {
+                return WorkflowUserConfigPair(label: parts[0].stringValue ?? "", value: parts[1].stringValue ?? "")
+            }
+            if let object = row.objectValue {
+                return WorkflowUserConfigPair(label: object[string: "label"], value: object[string: "value"])
+            }
+            return nil
+        }
+    }
+
+    /// Checkbox defaults are `1` or `0`. Sliders prefer `defaultvalue`. Every
+    /// other field uses `default`, and a missing key stays nil.
+    private static func defaultString(type: WorkflowUserConfigType, config: [String: WorkflowValue]) -> String? {
+        switch type {
+        case .checkbox:
+            return config["default"]?.boolValue == true ? "1" : "0"
+        case .slider:
+            guard let number = config["defaultvalue"] ?? config["default"] else { return nil }
+            if let int = number.intValue, number.doubleValue == Double(int) { return String(int) }
+            return number.stringValue
+        case .textfield, .textarea, .popupbutton, .filepicker:
+            guard let value = config["default"] else { return nil }
+            if case .boolean(let flag) = value { return flag ? "1" : "0" }
+            return value.stringValue
+        }
+    }
+}
+
 public struct Workflow: Codable, Equatable, Sendable, Identifiable {
     public var id: UUID
     public var name: String
@@ -965,15 +1139,17 @@ public struct Workflow: Codable, Equatable, Sendable, Identifiable {
         normalizeLayout()
     }
 
+    public var userConfigurationFields: [WorkflowUserConfigField] {
+        userConfiguration.compactMap { WorkflowUserConfigField(value: $0) }
+    }
+
     /// Defaults from User Configuration, in the form Alfred puts on the
     /// environment: checkboxes are `1` or `0`, sliders are their number.
     public var configurationVariables: [String: String] {
         var result: [String: String] = [:]
-        for item in userConfiguration {
-            guard let field = item.objectValue else { continue }
-            let name = field[string: "variable"].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty, let value = Self.configurationValue(field) else { continue }
-            result[name] = value
+        for field in userConfigurationFields where !field.variable.isEmpty {
+            guard let value = field.environmentDefault else { continue }
+            result[field.variable] = value
         }
         return result
     }
@@ -984,6 +1160,39 @@ public struct Workflow: Codable, Equatable, Sendable, Identifiable {
         configurationVariables.merging(variables) { _, saved in saved }
     }
 
+    /// The value a script sees for `name`: a saved override, otherwise the
+    /// field default. Nil when the workflow has no such configuration field
+    /// and no saved variable.
+    public func effectiveConfigurationValue(for name: String) -> String? {
+        if let saved = variables[name] { return saved }
+        if let field = userConfigurationFields.first(where: { $0.variable == name }) {
+            return field.environmentDefault
+        }
+        return nil
+    }
+
+    /// Stores a user override. A value equal to the field default is removed
+    /// so the default keeps showing through, and unrelated workflow variables
+    /// are left alone.
+    public mutating func settingConfigurationValue(_ value: String?, for name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let fallback = userConfigurationFields.first { $0.variable == trimmed }?.environmentDefault
+        if let value, value != fallback {
+            variables[trimmed] = value
+        } else {
+            variables.removeValue(forKey: trimmed)
+        }
+    }
+
+    /// Drops saved overrides for User Configuration variables. Other workflow
+    /// variables stay.
+    public mutating func resettingConfigurationToDefaults() {
+        for field in userConfigurationFields where !field.variable.isEmpty {
+            variables.removeValue(forKey: field.variable)
+        }
+    }
+
     /// Substitutes `{var:name}` in a keyword. An unknown placeholder is left
     /// in place so it does not match a typed query by accident.
     public func expandedKeyword(_ keyword: String) -> String {
@@ -992,22 +1201,6 @@ public struct Workflow: Codable, Equatable, Sendable, Identifiable {
             result = result.replacingOccurrences(of: "{var:\(key)}", with: value)
         }
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static func configurationValue(_ field: [String: WorkflowValue]) -> String? {
-        let config = field.object("config")
-        switch field[string: "type"] {
-        case "checkbox":
-            return config["default"]?.boolValue == true ? "1" : "0"
-        case "slider":
-            guard let number = config["defaultvalue"] else { return nil }
-            if let int = number.intValue, number.doubleValue == Double(int) { return String(int) }
-            return number.stringValue
-        default:
-            guard let value = config["default"] else { return nil }
-            if case .boolean(let flag) = value { return flag ? "1" : "0" }
-            return value.stringValue
-        }
     }
 
     public var keyword: String {

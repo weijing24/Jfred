@@ -45,6 +45,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        AppRuntime.model = model
+        _ = JfredSearchCommand.self
+        _ = JfredRunTriggerCommand.self
         if CommandLine.arguments.contains("--render-prefs") {
             AppRuntime.renderPreferencesOnly = true
             NSApp.setActivationPolicy(.prohibited)

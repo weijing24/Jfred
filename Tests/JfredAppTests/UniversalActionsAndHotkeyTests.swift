@@ -201,6 +201,7 @@ private final class HotkeyHost: HotkeyCoordinatorHost {
     func hotkeyToggleLauncher() {}
     func hotkeyShowSelectionActions() {}
     func hotkeyShowClipboardViewer() {}
+    func hotkeyShowSnippets() {}
     func hotkeyShowLauncher(query: String) {}
     func hotkeyRunWorkflow(payload: WorkflowRunPayload) {}
     func hotkeyRevealStatusItem() { revealedStatusItem = true }

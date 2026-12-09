@@ -1,0 +1,794 @@
+import AppKit
+import SwiftUI
+import JfredCore
+
+enum WorkflowNodeMetrics {
+    static let nodeWidth: CGFloat = 120
+    static let nodeHeight: CGFloat = 100
+}
+
+struct WorkflowCanvasView: View {
+    var model: AppModel
+    var workflowID: UUID
+
+    @State private var viewport = CanvasViewport()
+    @State private var canvasSize = CGSize(width: 800, height: 600)
+    @State private var panMode = false
+    @State private var spaceDown = false
+    @State private var pinchBase: CanvasViewport?
+    @State private var backgroundDrag: BackgroundDrag?
+    @State private var marquee: CGRect?
+    @State private var linkDrag: LinkDrag?
+    @State private var linkStatus = ""
+    @State private var dragBase: [WorkflowObject]?
+    @State private var dragConnections: [WorkflowConnection] = []
+    @State private var dragIDs: Set<UUID> = []
+    @State private var editingConnection: UUID?
+    @State private var draftModifiers = 0
+    @State private var draftSubtext = ""
+    @State private var monitor = CanvasMonitorBox()
+
+    private var workflow: Workflow? {
+        model.workflows.first { $0.id == workflowID }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            toolbar
+            GeometryReader { geometry in
+                canvas(in: geometry.size)
+                    .onAppear { canvasSize = geometry.size }
+                    .onChange(of: geometry.size) { _, size in canvasSize = size }
+            }
+        }
+        .onAppear { monitor.start() }
+        .onDisappear { monitor.stop() }
+        .onChange(of: workflowID) { _, _ in
+            viewport = CanvasViewport()
+            monitor.viewport = viewport
+            linkDrag = nil
+            marquee = nil
+        }
+    }
+
+    private var toolbar: some View {
+        let undoGeneration = model.workflowUndoGeneration
+        return HStack(spacing: 6) {
+            Button { model.undoWorkflowGraph() } label: {
+                Image(systemName: "arrow.uturn.backward")
+            }
+            .disabled(undoGeneration < 0 || !model.workflowUndoManager.canUndo)
+            .help("Undo")
+            Button { model.redoWorkflowGraph() } label: {
+                Image(systemName: "arrow.uturn.forward")
+            }
+            .disabled(undoGeneration < 0 || !model.workflowUndoManager.canRedo)
+            .help("Redo")
+            hairline
+            Button { zoom(by: 1 / 1.15) } label: { Image(systemName: "minus") }
+                .help("Zoom out")
+            Text("\(Int((viewport.scale * 100).rounded()))%")
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .frame(width: 46)
+                .help("Zoom")
+            Button { zoom(by: 1.15) } label: { Image(systemName: "plus") }
+                .help("Zoom in")
+            Button("Reset 100%") { resetZoom() }
+                .help("Reset zoom to 100%")
+            Button("Fit") { fit() }
+                .help("Fit the workflow in the canvas")
+            hairline
+            Button { panMode.toggle() } label: {
+                Image(systemName: panMode ? "hand.raised.fill" : "hand.raised")
+            }
+            .help(panMode ? "Pan mode is on" : "Pan mode")
+            hairline
+            Button("Copy") { model.copySelectedWorkflowObjects() }
+                .disabled(model.selectedWorkflowObjectIDs.isEmpty)
+            Button("Paste") { model.pasteWorkflowObjects() }
+                .disabled(model.workflowClipboard == nil)
+            Button("Duplicate") { model.duplicateSelectedWorkflowObjects() }
+                .disabled(model.selectedWorkflowObjectIDs.isEmpty)
+            Button("Delete") { model.deleteWorkflowObjects(model.selectedWorkflowObjectIDs) }
+                .disabled(model.selectedWorkflowObjectIDs.isEmpty)
+            Spacer(minLength: 8)
+            if !linkStatus.isEmpty {
+                Text(linkStatus)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(WorkflowChrome.primary)
+        .padding(.horizontal, 8)
+        .frame(height: 30)
+        .background(WorkflowChrome.rail)
+        .overlay(alignment: .bottom) { Rectangle().fill(WorkflowChrome.hairline).frame(height: 1) }
+    }
+
+    private var hairline: some View {
+        Rectangle().fill(WorkflowChrome.hairline).frame(width: 1, height: 16)
+    }
+
+    private func canvas(in size: CGSize) -> some View {
+        ZStack(alignment: .topLeading) {
+            WorkflowChrome.canvas
+                .contentShape(Rectangle())
+                .gesture(backgroundGesture)
+                .onTapGesture { clearSelection() }
+            ForEach(workflow?.connections ?? []) { connection in
+                connectionLayer(connection)
+            }
+            if let linkDrag, let source = workflow?.object(id: linkDrag.source) {
+                curve(from: outputCenter(source), to: linkDrag.point)
+                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [6, 4]))
+                    .allowsHitTesting(false)
+            }
+            ForEach(workflow?.objects ?? []) { object in
+                nodeView(object)
+            }
+            ForEach(workflow?.objects ?? []) { object in
+                inputPort(object)
+                outputPort(object)
+            }
+            if let marquee {
+                Rectangle()
+                    .fill(Color.accentColor.opacity(0.14))
+                    .overlay(Rectangle().stroke(Color.accentColor.opacity(0.85), lineWidth: 1))
+                    .frame(width: marquee.width, height: marquee.height)
+                    .position(x: marquee.midX, y: marquee.midY)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .coordinateSpace(name: "workflow-canvas")
+        .clipped()
+        .background(CanvasMonitorHost(box: monitor, viewport: viewport, onViewport: { viewport = $0 }, onSpace: { spaceDown = $0 }, onKey: handleKey))
+        .simultaneousGesture(magnification)
+        .popover(isPresented: connectionPresented, arrowEdge: .bottom) {
+            connectionPopover
+        }
+    }
+
+    private var connectionPresented: Binding<Bool> {
+        Binding(get: { editingConnection != nil }, set: { if !$0 { editingConnection = nil } })
+    }
+
+    private var magnification: some Gesture {
+        MagnificationGesture()
+            .onChanged { value in
+                let base = pinchBase ?? viewport
+                if pinchBase == nil { pinchBase = viewport }
+                let center = WorkflowPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
+                viewport = base.zoomAround(center, to: base.scale * value)
+            }
+            .onEnded { _ in
+                pinchBase = nil
+            }
+    }
+
+    private var backgroundGesture: some Gesture {
+        DragGesture(minimumDistance: 3, coordinateSpace: .named("workflow-canvas"))
+            .onChanged { value in
+                if backgroundDrag == nil {
+                    let pan = panMode || spaceDown || NSEvent.modifierFlags.contains(.option)
+                    backgroundDrag = pan ? .pan(viewport.offset) : .marquee(value.startLocation)
+                }
+                switch backgroundDrag {
+                case .pan(let origin):
+                    viewport.offset = WorkflowPoint(
+                        x: origin.x + value.translation.width,
+                        y: origin.y + value.translation.height
+                    )
+                case .marquee(let start):
+                    marquee = rect(from: start, to: value.location)
+                case nil:
+                    break
+                }
+            }
+            .onEnded { value in
+                if case .marquee(let start) = backgroundDrag {
+                    select(marquee: rect(from: start, to: value.location))
+                }
+                backgroundDrag = nil
+                marquee = nil
+            }
+    }
+
+    @ViewBuilder
+    private func nodeView(_ object: WorkflowObject) -> some View {
+        let selected = model.selectedWorkflowObjectIDs.contains(object.id)
+        let size = nodeSize(object)
+        let scale = viewport.scale
+        let origin = viewOrigin(object)
+        let breakpoint = workflow?.objects.firstIndex(where: { $0.id == object.id }).map { model.debugBreakpoints.contains($0) } ?? false
+        VStack(spacing: 0) {
+            nodeFace(object, size: size, scale: scale, selected: selected, breakpoint: breakpoint)
+            let note = object.note.trimmingCharacters(in: .whitespacesAndNewlines)
+            if object.kind != .argument, !note.isEmpty {
+                Text(note)
+                    .font(.system(size: 8.5 * scale))
+                    .foregroundStyle(WorkflowChrome.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(4)
+                    .padding(.horizontal, 7 * scale)
+                    .padding(.vertical, 6 * scale)
+                    .frame(width: size.width * scale)
+                    .background(Color(hex: 0x353535))
+            }
+        }
+        .offset(x: origin.x, y: origin.y)
+        .onTapGesture(count: 2) { open(object) }
+        .onTapGesture { toggleSelection(object.id) }
+        .highPriorityGesture(nodeDrag(object))
+    }
+
+    @ViewBuilder
+    private func nodeFace(_ object: WorkflowObject, size: CGSize, scale: CGFloat, selected: Bool, breakpoint: Bool) -> some View {
+        let width = size.width * scale
+        let height = size.height * scale
+        ZStack {
+            if object.kind == .argument {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 14 * scale, weight: .medium))
+                    .foregroundStyle(Color(hex: 0x333333))
+                    .frame(width: width, height: height)
+                    .background(RoundedRectangle(cornerRadius: 6 * scale).fill(Color(hex: 0xE5E5E5)))
+            } else {
+                let caption = object.triggerCaption
+                VStack(spacing: caption.isEmpty ? 7 * scale : 4 * scale) {
+                    if !caption.isEmpty {
+                        Text(caption)
+                            .font(.system(size: 10.5 * scale, weight: .semibold))
+                            .foregroundStyle(textColor(for: object.kind))
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.7)
+                            .padding(.horizontal, 6 * scale)
+                            .padding(.top, 5 * scale)
+                    }
+                    if let icon = objectIconImage(object, workflow: workflow) {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: (caption.isEmpty ? 44 : 36) * scale, height: (caption.isEmpty ? 44 : 36) * scale)
+                            .clipShape(RoundedRectangle(cornerRadius: 7 * scale))
+                    } else {
+                        Image(systemName: object.kind.symbol)
+                            .font(.system(size: (caption.isEmpty ? 36 : 28) * scale, weight: .regular))
+                            .foregroundStyle(textColor(for: object.kind))
+                    }
+                    Text(object.kind.title)
+                        .font(.system(size: 10.5 * scale, weight: .medium))
+                        .foregroundStyle(textColor(for: object.kind))
+                        .lineLimit(1)
+                        .padding(.horizontal, 4 * scale)
+                        .padding(.bottom, caption.isEmpty ? 0 : 4 * scale)
+                }
+                .frame(width: width, height: height)
+                .background(cardColor(for: object.kind))
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8 * scale))
+        .overlay(RoundedRectangle(cornerRadius: 8 * scale).stroke(selected ? Color(hex: 0x8AB4F8) : Color.black.opacity(0.6), lineWidth: selected ? 2 : 1))
+        .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
+        .overlay(alignment: .topLeading) {
+            if breakpoint {
+                Circle().fill(Color.red).frame(width: 7 * scale, height: 7 * scale).padding(5 * scale)
+            }
+        }
+    }
+
+    private func inputPort(_ object: WorkflowObject) -> some View {
+        let valid = linkDrag.map { drag in
+            WorkflowCanvasLogic.connectionIssue(source: drag.source, destination: object.id, existing: workflow?.connections ?? []) == nil
+        } ?? false
+        let hot = valid && nearestTarget(to: linkDrag?.point ?? .zero, source: linkDrag?.source ?? object.id) == object.id
+        return portCircle(valid: valid, hot: hot)
+            .position(inputCenter(object))
+            .allowsHitTesting(false)
+    }
+
+    private func outputPort(_ object: WorkflowObject) -> some View {
+        portCircle(valid: false, hot: linkDrag?.source == object.id)
+            .position(outputCenter(object))
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 2, coordinateSpace: .named("workflow-canvas"))
+                    .onChanged { value in
+                        linkStatus = ""
+                        linkDrag = LinkDrag(source: object.id, point: value.location)
+                    }
+                    .onEnded { value in
+                        finishLink(from: object.id, at: value.location)
+                    }
+            )
+    }
+
+    private func portCircle(valid: Bool, hot: Bool) -> some View {
+        let diameter = max(9, 11 * viewport.scale)
+        return Circle()
+            .fill(valid ? Color.accentColor : Color(hex: 0x2B2B2B))
+            .frame(width: diameter, height: diameter)
+            .overlay(Circle().stroke(hot ? Color.white : (valid ? Color.accentColor : Color(hex: 0x8B8B8B)), lineWidth: hot ? 2 : 1.5))
+            .frame(width: 22, height: 22)
+            .contentShape(Rectangle())
+    }
+
+    private func connectionLayer(_ connection: WorkflowConnection) -> some View {
+        let ends = connectionEnds(connection)
+        return ZStack {
+            if let ends {
+                let path = curve(from: ends.start, to: ends.end)
+                path.stroke(connectionColor(connection), style: StrokeStyle(lineWidth: max(1.5, 2.2 * viewport.scale), lineCap: .round))
+                    .allowsHitTesting(false)
+                path.stroke(Color.clear, lineWidth: 16)
+                    .contentShape(path.strokedPath(StrokeStyle(lineWidth: 16, lineCap: .round)))
+                    .onTapGesture { beginEditing(connection) }
+                Circle()
+                    .fill(Color(hex: 0x2B2B2B))
+                    .frame(width: 9, height: 9)
+                    .overlay(Circle().stroke(Color(hex: 0x8B8B8B), lineWidth: 1.5))
+                    .position(x: (ends.start.x + ends.end.x) / 2, y: (ends.start.y + ends.end.y) / 2)
+                    .onTapGesture { beginEditing(connection) }
+                let label = connection.subtext.isEmpty ? modifierLabel(connection.modifiers) : connection.subtext
+                if !label.isEmpty {
+                    Text(label)
+                        .font(.system(size: max(8, 8 * viewport.scale), weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 3)
+                        .background(Capsule().fill(WorkflowChrome.canvas))
+                        .position(x: (ends.start.x + ends.end.x) / 2, y: (ends.start.y + ends.end.y) / 2 - 10)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+    }
+
+    private var connectionPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Connection")
+                .font(.system(size: 13, weight: .semibold))
+            Picker("Modifier", selection: $draftModifiers) {
+                Text("None").tag(0)
+                Text("⌘ Command").tag(Int(Hotkey.command))
+                Text("⌥ Option").tag(Int(Hotkey.option))
+                Text("⌃ Control").tag(Int(Hotkey.control))
+                Text("⇧ Shift").tag(Int(Hotkey.shift))
+            }
+            .labelsHidden()
+            TextField("Label", text: $draftSubtext)
+                .textFieldStyle(.roundedBorder)
+            HStack {
+                Button("Delete", role: .destructive) {
+                    if let editingConnection {
+                        model.deleteWorkflowConnection(editingConnection)
+                    }
+                    editingConnection = nil
+                }
+                Spacer()
+                Button("Cancel") { editingConnection = nil }
+                Button("Save") { saveConnectionEdit() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(14)
+        .frame(width: 280)
+    }
+
+    private func nodeDrag(_ object: WorkflowObject) -> some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .named("workflow-canvas"))
+            .onChanged { value in
+                guard let workflow else { return }
+                if dragBase == nil {
+                    let ids = model.selectedWorkflowObjectIDs.contains(object.id) ? model.selectedWorkflowObjectIDs : [object.id]
+                    if !model.selectedWorkflowObjectIDs.contains(object.id) {
+                        model.selectedWorkflowObjectIDs = ids
+                        model.selectedWorkflowObject = object.id
+                    }
+                    dragIDs = ids
+                    dragBase = workflow.objects
+                    dragConnections = workflow.connections
+                }
+                guard let base = dragBase else { return }
+                let dx = value.translation.width / viewport.scale
+                let dy = value.translation.height / viewport.scale
+                var moved = WorkflowCanvasLogic.translated(objects: base, ids: dragIDs, dx: dx, dy: dy)
+                for index in moved.indices where dragIDs.contains(moved[index].id) {
+                    moved[index].position.x = max(0, moved[index].position.x)
+                    moved[index].position.y = max(0, moved[index].position.y)
+                }
+                model.applyWorkflowGraph(objects: moved, connections: dragConnections)
+            }
+            .onEnded { _ in
+                if let base = dragBase {
+                    model.noteGraphUndo(previousObjects: base, previousConnections: dragConnections, actionName: "Move")
+                }
+                dragBase = nil
+                dragIDs = []
+            }
+    }
+
+    private func finishLink(from source: UUID, at point: CGPoint) {
+        defer { linkDrag = nil }
+        guard let destination = nearestTarget(to: point, source: source) else { return }
+        let existing = workflow?.connections ?? []
+        if let issue = WorkflowCanvasLogic.connectionIssue(source: source, destination: destination, existing: existing) {
+            linkStatus = issue == .selfLoop ? "Objects cannot connect to themselves" : "That connection already exists"
+            return
+        }
+        if model.connectWorkflowObject(source, to: destination) {
+            linkStatus = ""
+        }
+    }
+
+    private func beginEditing(_ connection: WorkflowConnection) {
+        editingConnection = connection.id
+        draftModifiers = connection.modifiers
+        draftSubtext = connection.subtext
+    }
+
+    private func saveConnectionEdit() {
+        guard let editingConnection, let link = workflow?.connections.first(where: { $0.id == editingConnection }) else {
+            self.editingConnection = nil
+            return
+        }
+        let others = (workflow?.connections ?? []).filter { $0.id != link.id }
+        if WorkflowCanvasLogic.connectionIssue(
+            source: link.source,
+            destination: link.destination,
+            modifiers: draftModifiers,
+            sourceOutputUID: link.sourceOutputUID,
+            existing: others
+        ) != nil {
+            linkStatus = "That connection already exists"
+            return
+        }
+        model.updateWorkflowConnection(editingConnection, modifiers: draftModifiers, subtext: draftSubtext)
+        self.editingConnection = nil
+    }
+
+    private func select(marquee viewRect: CGRect) {
+        guard let workflow else { return }
+        let hits = WorkflowCanvasLogic.hitTest(marquee: canvasRect(from: viewRect), nodes: nodeFrames(workflow))
+        if NSEvent.modifierFlags.contains(.shift) {
+            model.selectedWorkflowObjectIDs.formUnion(hits)
+        } else {
+            model.selectedWorkflowObjectIDs = Set(hits)
+        }
+        model.selectedWorkflowObject = hits.first ?? model.selectedWorkflowObjectIDs.first
+    }
+
+    private func toggleSelection(_ id: UUID) {
+        if NSEvent.modifierFlags.contains(.shift) {
+            if model.selectedWorkflowObjectIDs.contains(id) {
+                model.selectedWorkflowObjectIDs.remove(id)
+            } else {
+                model.selectedWorkflowObjectIDs.insert(id)
+            }
+        } else {
+            model.selectedWorkflowObjectIDs = [id]
+        }
+        model.selectedWorkflowObject = id
+    }
+
+    private func clearSelection() {
+        model.selectedWorkflowObjectIDs = []
+        model.selectedWorkflowObject = nil
+    }
+
+    private func open(_ object: WorkflowObject) {
+        model.selectedWorkflowObject = object.id
+        model.selectedWorkflowObjectIDs = [object.id]
+        model.openWorkflowConfig(showsWorkflow: false)
+    }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard let window = monitor.view?.window, event.window == window else { return false }
+        if CanvasMonitorBox.isTextInput(window) { return false }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if flags.contains(.command) {
+            switch chars {
+            case "z":
+                if flags.contains(.shift) { model.redoWorkflowGraph() } else { model.undoWorkflowGraph() }
+                return true
+            case "c":
+                model.copySelectedWorkflowObjects()
+                return true
+            case "v":
+                model.pasteWorkflowObjects()
+                return true
+            case "d":
+                model.duplicateSelectedWorkflowObjects()
+                return true
+            case "=", "+":
+                zoom(by: 1.15)
+                return true
+            case "-":
+                zoom(by: 1 / 1.15)
+                return true
+            case "0":
+                resetZoom()
+                return true
+            default:
+                break
+            }
+        }
+        if event.keyCode == 51 || event.keyCode == 117 {
+            model.deleteWorkflowObjects(model.selectedWorkflowObjectIDs)
+            return true
+        }
+        return false
+    }
+
+    private func zoom(by factor: Double) {
+        let center = WorkflowPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
+        viewport = viewport.zoomAround(center, to: viewport.scale * factor)
+    }
+
+    private func resetZoom() {
+        let center = WorkflowPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
+        viewport = viewport.zoomAround(center, to: 1)
+    }
+
+    private func fit() {
+        guard let workflow, !workflow.objects.isEmpty else {
+            viewport = CanvasViewport()
+            return
+        }
+        let frames = nodeFrames(workflow).map(\.frame)
+        let minX = frames.map(\.minX).min() ?? 0
+        let minY = frames.map(\.minY).min() ?? 0
+        let maxX = frames.map(\.maxX).max() ?? 1
+        let maxY = frames.map(\.maxY).max() ?? 1
+        let contentWidth = max(1, maxX - minX)
+        let contentHeight = max(1, maxY - minY)
+        let padding = 48.0
+        let scale = CanvasViewport.clamped(min(
+            (canvasSize.width - padding) / contentWidth,
+            (canvasSize.height - padding) / contentHeight
+        ))
+        viewport = CanvasViewport(
+            scale: scale,
+            offset: WorkflowPoint(
+                x: (canvasSize.width - contentWidth * scale) / 2 - minX * scale,
+                y: (canvasSize.height - contentHeight * scale) / 2 - minY * scale
+            )
+        )
+    }
+
+    private func nodeFrames(_ workflow: Workflow) -> [CanvasNodeFrame] {
+        workflow.objects.map { object in
+            let size = nodeSize(object)
+            return CanvasNodeFrame(
+                id: object.id,
+                frame: CGRect(x: object.position.x, y: object.position.y, width: size.width, height: size.height)
+            )
+        }
+    }
+
+    private func nodeSize(_ object: WorkflowObject) -> CGSize {
+        object.kind == .argument
+            ? CGSize(width: 40, height: 40)
+            : CGSize(width: WorkflowNodeMetrics.nodeWidth, height: WorkflowNodeMetrics.nodeHeight)
+    }
+
+    private func viewOrigin(_ object: WorkflowObject) -> CGPoint {
+        let point = viewport.canvasToView(object.position)
+        return CGPoint(x: point.x, y: point.y)
+    }
+
+    private func outputCenter(_ object: WorkflowObject) -> CGPoint {
+        let size = nodeSize(object)
+        let origin = viewOrigin(object)
+        return CGPoint(x: origin.x + size.width * viewport.scale, y: origin.y + size.height * viewport.scale / 2)
+    }
+
+    private func inputCenter(_ object: WorkflowObject) -> CGPoint {
+        let size = nodeSize(object)
+        let origin = viewOrigin(object)
+        return CGPoint(x: origin.x, y: origin.y + size.height * viewport.scale / 2)
+    }
+
+    private func nearestTarget(to point: CGPoint, source: UUID) -> UUID? {
+        guard let workflow else { return nil }
+        var best: (UUID, CGFloat)?
+        for object in workflow.objects {
+            guard WorkflowCanvasLogic.connectionIssue(source: source, destination: object.id, existing: workflow.connections) == nil else { continue }
+            let center = inputCenter(object)
+            let distance = hypot(center.x - point.x, center.y - point.y)
+            guard distance <= max(24, 22 * viewport.scale) else { continue }
+            if best == nil || distance < best!.1 {
+                best = (object.id, distance)
+            }
+        }
+        return best?.0
+    }
+
+    private func connectionEnds(_ connection: WorkflowConnection) -> (start: CGPoint, end: CGPoint)? {
+        guard let source = workflow?.object(id: connection.source),
+              let destination = workflow?.object(id: connection.destination) else { return nil }
+        return (outputCenter(source), inputCenter(destination))
+    }
+
+    private func curve(from start: CGPoint, to end: CGPoint) -> Path {
+        let bend = max(40, abs(end.x - start.x) * 0.45)
+        var path = Path()
+        path.move(to: start)
+        path.addCurve(to: end, control1: CGPoint(x: start.x + bend, y: start.y), control2: CGPoint(x: end.x - bend, y: end.y))
+        return path
+    }
+
+    private func canvasRect(from viewRect: CGRect) -> CGRect {
+        let start = viewport.viewToCanvas(WorkflowPoint(x: viewRect.minX, y: viewRect.minY))
+        let end = viewport.viewToCanvas(WorkflowPoint(x: viewRect.maxX, y: viewRect.maxY))
+        return CGRect(
+            x: min(start.x, end.x),
+            y: min(start.y, end.y),
+            width: abs(end.x - start.x),
+            height: abs(end.y - start.y)
+        )
+    }
+
+    private func rect(from start: CGPoint, to end: CGPoint) -> CGRect {
+        CGRect(
+            x: min(start.x, end.x),
+            y: min(start.y, end.y),
+            width: abs(end.x - start.x),
+            height: abs(end.y - start.y)
+        )
+    }
+
+    private func cardColor(for kind: WorkflowObjectKind) -> Color {
+        switch kind {
+        case .hotkey, .dispatchKeyCombo: return Color(hex: 0xF6E6C8)
+        case .universalAction: return Color(hex: 0xE7EEF4)
+        case .openURL: return Color(hex: 0xB9E7B0)
+        case .notification: return Color(hex: 0xF5CDA8)
+        case .automationTask: return Color(hex: 0x4B4B4B)
+        case .conditional, .filter: return Color(hex: 0xF0D8E8)
+        case .clipboard, .largeType: return Color(hex: 0xE8DDF5)
+        case .argument, .junction: return Color(hex: 0xE8E8E8)
+        case .keyword, .scriptFilter, .listFilter, .fileFilter: return Color(hex: 0xE5E5E5)
+        case .textView, .gridView, .imageView, .pdfView: return Color(hex: 0xD7E8F7)
+        case .replace, .transform, .split: return Color(hex: 0xF8E7C2)
+        default: return Color(hex: 0xE5E5E5)
+        }
+    }
+
+    private func textColor(for kind: WorkflowObjectKind) -> Color {
+        kind == .automationTask ? .white : Color(hex: 0x333333)
+    }
+
+    private func connectionColor(_ connection: WorkflowConnection) -> Color {
+        if connection.modifiers != 0 { return Color(hex: 0xE0A458) }
+        if connection.sourceOutputUID != nil { return Color(hex: 0x9B6BC4) }
+        return Color(hex: 0x8B8B8B)
+    }
+
+    private func modifierLabel(_ modifiers: Int) -> String {
+        if modifiers == 0 { return "" }
+        var parts: [String] = []
+        if modifiers & Int(Hotkey.command) != 0 { parts.append("⌘") }
+        if modifiers & Int(Hotkey.option) != 0 { parts.append("⌥") }
+        if modifiers & Int(Hotkey.control) != 0 { parts.append("⌃") }
+        if modifiers & Int(Hotkey.shift) != 0 { parts.append("⇧") }
+        return parts.joined()
+    }
+}
+
+private enum BackgroundDrag {
+    case pan(WorkflowPoint)
+    case marquee(CGPoint)
+}
+
+private struct LinkDrag {
+    var source: UUID
+    var point: CGPoint
+}
+
+@MainActor
+final class CanvasMonitorBox {
+    var viewport = CanvasViewport()
+    var onViewport: ((CanvasViewport) -> Void)?
+    var onSpace: ((Bool) -> Void)?
+    var onKey: ((NSEvent) -> Bool)?
+    weak var view: NSView?
+    private var tokens: [Any] = []
+    private var middleLast: NSPoint?
+
+    func start() {
+        guard tokens.isEmpty else { return }
+        let mask: NSEvent.EventTypeMask = [.scrollWheel, .keyDown, .keyUp, .otherMouseDown, .otherMouseDragged, .otherMouseUp]
+        let token = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            self?.handle(event) ?? event
+        }
+        if let token {
+            tokens.append(token)
+        }
+    }
+
+    func stop() {
+        for token in tokens { NSEvent.removeMonitor(token) }
+        tokens.removeAll()
+        middleLast = nil
+    }
+
+    func handle(_ event: NSEvent) -> NSEvent? {
+        guard let view, let window = view.window else { return event }
+        if window.attachedSheet != nil { return event }
+        if let eventWindow = event.window, eventWindow != window { return event }
+        switch event.type {
+        case .scrollWheel:
+            guard Self.contains(event, in: view) else { return event }
+            let scale: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 14
+            viewport.offset.x += event.scrollingDeltaX * scale
+            viewport.offset.y += event.scrollingDeltaY * scale
+            onViewport?(viewport)
+            return nil
+        case .otherMouseDown:
+            guard event.buttonNumber == 2, Self.contains(event, in: view) else { return event }
+            middleLast = event.locationInWindow
+            return nil
+        case .otherMouseDragged:
+            guard let last = middleLast else { return event }
+            viewport.offset.x += event.locationInWindow.x - last.x
+            viewport.offset.y -= event.locationInWindow.y - last.y
+            middleLast = event.locationInWindow
+            onViewport?(viewport)
+            return nil
+        case .otherMouseUp:
+            middleLast = nil
+            return event
+        case .keyDown:
+            if event.keyCode == 49, !Self.isTextInput(window) {
+                onSpace?(true)
+                return nil
+            }
+            if onKey?(event) == true { return nil }
+            return event
+        case .keyUp:
+            if event.keyCode == 49 { onSpace?(false) }
+            return event
+        default:
+            return event
+        }
+    }
+
+    static func isTextInput(_ window: NSWindow?) -> Bool {
+        let responder = window?.firstResponder
+        return responder is NSTextView || responder is NSTextField
+    }
+
+    private static func contains(_ event: NSEvent, in view: NSView) -> Bool {
+        let local = view.convert(event.locationInWindow, from: nil)
+        return view.bounds.contains(local)
+    }
+}
+
+private struct CanvasMonitorHost: NSViewRepresentable {
+    var box: CanvasMonitorBox
+    var viewport: CanvasViewport
+    var onViewport: (CanvasViewport) -> Void
+    var onSpace: (Bool) -> Void
+    var onKey: (NSEvent) -> Bool
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        box.view = view
+        box.start()
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        box.view = nsView
+        box.onViewport = onViewport
+        box.onSpace = onSpace
+        box.onKey = onKey
+        if box.viewport != viewport {
+            box.viewport = viewport
+        }
+    }
+}

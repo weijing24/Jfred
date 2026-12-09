@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<dictionary title="Jfred Terminology">
+  <suite name="Standard Suite" code="????" description="Common classes and commands for Cocoa applications.">
+    <cocoa name="NSCoreSuite"/>
+    <command name="open" code="aevtodoc" description="Open a document.">
+      <cocoa class="NSOpenCommand"/>
+      <direct-parameter description="The file to open." type="specifier"/>
+    </command>
+    <command name="quit" code="aevtquit" description="Quit the application.">
+      <cocoa class="NSQuitCommand"/>
+    </command>
+    <class name="application" code="capp" description="The Jfred application.">
+      <cocoa class="NSApplication"/>
+    </class>
+    <class name="document" code="docu" description="A document.">
+      <cocoa class="NSDocument"/>
+    </class>
+  </suite>
+  <suite name="Jfred Suite" code="Jfrd" description="Search with Jfred and run workflow triggers.">
+    <command name="search" code="JfrdSrch" description="Search with Jfred.">
+      <cocoa class="JfredSearchCommand"/>
+      <direct-parameter description="Query text." type="text" optional="yes"/>
+      <parameter name="show" code="Show" description="Bring the launcher forward." optional="yes" type="boolean">
+        <cocoa key="show"/>
+      </parameter>
+    </command>
+    <command name="run trigger" code="JfrdRtrg" description="Run an external workflow trigger.">
+      <cocoa class="JfredRunTriggerCommand"/>
+      <direct-parameter description="Trigger name." type="text"/>
+      <parameter name="in workflow" code="Work" description="Workflow bundle ID, UUID, or name." type="text">
+        <cocoa key="workflow"/>
+      </parameter>
+      <parameter name="with argument" code="Argm" description="Argument passed to the trigger." optional="yes" type="text">
+        <cocoa key="argument"/>
+      </parameter>
+    </command>
+  </suite>
+</dictionary>

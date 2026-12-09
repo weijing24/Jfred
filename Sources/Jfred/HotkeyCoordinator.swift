@@ -9,7 +9,13 @@ protocol HotkeyRegistering: AnyObject {
     func unregister(id: UInt32)
 }
 
+protocol DoubleTapConfiguring: AnyObject {
+    func configureDoubleTap(modifier: DoubleTapModifier, threshold: TimeInterval, handler: (() -> Void)?)
+    var doubleTapWarning: String { get }
+}
+
 extension HotkeyCenter: HotkeyRegistering {}
+extension HotkeyCenter: DoubleTapConfiguring {}
 
 /// Launcher, clipboard, selection and workflow hotkeys, plus the conflict
 /// strings Preferences and the Workflows pane display.
@@ -21,13 +27,16 @@ final class HotkeyCoordinator {
     var selectionHotkeyWarning = ""
     var hotkeyFieldFocused = false
     var workflowHotkeyWarnings: [String] = []
+    var doubleTapWarning = ""
 
     @ObservationIgnored private var workflowHotkeyIDs: [UInt32] = []
     @ObservationIgnored var registrar: any HotkeyRegistering
+    @ObservationIgnored var doubleTapCenter: any DoubleTapConfiguring
     @ObservationIgnored weak var host: HotkeyCoordinatorHost?
 
-    init(registrar: any HotkeyRegistering = HotkeyCenter.shared) {
+    init(registrar: any HotkeyRegistering = HotkeyCenter.shared, doubleTapCenter: any DoubleTapConfiguring = HotkeyCenter.shared) {
         self.registrar = registrar
+        self.doubleTapCenter = doubleTapCenter
     }
 
     func apply(preferences: Preferences, workflows: [Workflow], statusItemHidden: Bool) {
@@ -116,6 +125,26 @@ final class HotkeyCoordinator {
             }
         }
         workflowHotkeyWarnings = warnings
+        let action = preferences.doubleTapAction
+        doubleTapCenter.configureDoubleTap(
+            modifier: preferences.doubleTapModifier,
+            threshold: preferences.doubleTapThreshold
+        ) { [weak self] in
+            Self.runOnMain { self?.performDoubleTap(action) }
+        }
+        doubleTapWarning = doubleTapCenter.doubleTapWarning
+    }
+
+    /// Double-tap of one modifier, with no other keys held.
+    func performDoubleTap(_ action: DoubleTapAction) {
+        switch action {
+        case .launcher:
+            host?.hotkeyToggleLauncher()
+        case .clipboard:
+            host?.hotkeyShowClipboardViewer()
+        case .snippets:
+            host?.hotkeyShowSnippets()
+        }
     }
 
     /// Writes the workflow-level hotkey. Returns false when `id` is unknown.
@@ -255,6 +284,7 @@ protocol HotkeyCoordinatorHost: AnyObject {
     func hotkeyToggleLauncher()
     func hotkeyShowSelectionActions()
     func hotkeyShowClipboardViewer()
+    func hotkeyShowSnippets()
     func hotkeyShowLauncher(query: String)
     func hotkeyRunWorkflow(payload: WorkflowRunPayload)
     func hotkeyRevealStatusItem()

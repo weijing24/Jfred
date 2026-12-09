@@ -133,7 +133,12 @@ extension AppModel {
         selectedWorkflow = workflow.id
         workflowSelection = nil
         selectedWorkflowObject = workflow.searchInputs.first?.id
-        debuggerVisible = false
+        selectedWorkflowObjectIDs = Set(workflow.searchInputs.prefix(1).map(\.id))
+        workflowUndoManager.removeAllActions()
+        workflowUndoGeneration &+= 1
+        if workflowDebugEntries.isEmpty {
+            debuggerVisible = false
+        }
         debugLines = []
         debugCursor = 0
         debugWorkflowID = nil
@@ -161,6 +166,9 @@ extension AppModel {
         workflowIsNew = false
         workflowSelection = nil
         selectedWorkflowObject = nil
+        selectedWorkflowObjectIDs = []
+        workflowUndoManager.removeAllActions()
+        workflowUndoGeneration &+= 1
         workflowDebugState = nil
         debugLoggedCount = 0
         debugAppliedEffects = 0
@@ -244,6 +252,24 @@ extension AppModel {
                     guard let workflowIndex = self.workflows.firstIndex(where: { $0.id == workflowID }),
                           let objectIndex = self.workflows[workflowIndex].objects.firstIndex(where: { $0.id == objectID }) else { return }
                     self.workflows[workflowIndex].objects[objectIndex].config[key] = .boolean(newValue)
+                    self.workflowEdited()
+                }
+            }
+        )
+    }
+
+    func bindWorkflowNumber(_ workflowID: UUID, _ objectID: UUID, _ key: String, default defaultValue: Double = 0) -> Binding<Double> {
+        Binding(
+            get: {
+                MainActor.assumeIsolated {
+                    self.workflows.first { $0.id == workflowID }?.object(id: objectID)?.config[key]?.doubleValue ?? defaultValue
+                }
+            },
+            set: { newValue in
+                MainActor.assumeIsolated {
+                    guard let workflowIndex = self.workflows.firstIndex(where: { $0.id == workflowID }),
+                          let objectIndex = self.workflows[workflowIndex].objects.firstIndex(where: { $0.id == objectID }) else { return }
+                    self.workflows[workflowIndex].objects[objectIndex].config[key] = .number(newValue)
                     self.workflowEdited()
                 }
             }
