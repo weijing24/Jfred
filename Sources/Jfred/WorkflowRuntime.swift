@@ -24,7 +24,6 @@ enum WorkflowRuntime {
         let invocation = match.invocation
         return result.items.enumerated().compactMap { index, item in
             let shown = item.applying(modifiers: modifier)
-            guard shown.valid else { return nil }
             guard let payload = WorkflowRunPayload(invocation: invocation, item: item).json else { return nil }
             let suffix = item.uid.isEmpty ? String(index) : item.uid
             let subtitle = shown.subtitle.isEmpty ? match.workflow.details : shown.subtitle

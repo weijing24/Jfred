@@ -234,6 +234,12 @@ struct HotkeyRecorder: View {
                 }
             }
         }
+        .onDisappear {
+            if focused {
+                focused = false
+                onRecording(false)
+            }
+        }
     }
 }
 

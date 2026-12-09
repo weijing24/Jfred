@@ -28,6 +28,7 @@ public final class LocalSQLiteStore: @unchecked Sendable {
             throw StoreError.open(message)
         }
         db = handle
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
         try exec("PRAGMA journal_mode=WAL")
         try exec("PRAGMA busy_timeout=5000")
         try createSchema()
@@ -137,10 +138,11 @@ public final class LocalSQLiteStore: @unchecked Sendable {
     public func pruneClips(now: Date = Date(), textDays: Int, imageDays: Int, fileDays: Int, maxCount: Int) -> [String] {
         lock.lock()
         defer { lock.unlock() }
+        guard begin() else { return [] }
         var images: [String] = []
         let nowSeconds = now.timeIntervalSinceReferenceDate
         let rules: [(String, Int)] = [("text", textDays), ("image", imageDays), ("file", fileDays)]
-        for (kind, days) in rules {
+        for (kind, days) in rules where days > 0 {
             let cutoff = nowSeconds - Double(days) * 86_400
             let select = """
             SELECT image_file FROM clips
@@ -152,11 +154,18 @@ public final class LocalSQLiteStore: @unchecked Sendable {
             DELETE FROM clips
             WHERE (CASE WHEN kind IN ('image', 'file') THEN kind ELSE 'text' END) = ?
             AND date < ?
-            """) else { continue }
+            """) else {
+                _ = execUnlocked("ROLLBACK")
+                return []
+            }
             bindText(statement, 1, kind)
             sqlite3_bind_double(statement, 2, cutoff)
-            _ = sqlite3_step(statement)
+            let status = sqlite3_step(statement)
             sqlite3_finalize(statement)
+            if status != SQLITE_DONE {
+                _ = execUnlocked("ROLLBACK")
+                return []
+            }
         }
         if maxCount >= 0 {
             let select = """
@@ -165,12 +174,16 @@ public final class LocalSQLiteStore: @unchecked Sendable {
             LIMIT -1 OFFSET \(maxCount)
             """
             images.append(contentsOf: column(select))
-            _ = execUnlocked("""
+            if !execUnlocked("""
             DELETE FROM clips WHERE id IN (
                 SELECT id FROM clips ORDER BY date DESC LIMIT -1 OFFSET \(maxCount)
             )
-            """)
+            """) {
+                _ = execUnlocked("ROLLBACK")
+                return []
+            }
         }
+        _ = execUnlocked("COMMIT")
         return images.filter { !$0.isEmpty }
     }
 
@@ -254,14 +267,24 @@ public final class LocalSQLiteStore: @unchecked Sendable {
         for directory in legacyDirectories {
             let key = directory.standardizedFileURL.path
             guard seen.insert(key).inserted else { continue }
-            if let file = readClipsFile(directory.appendingPathComponent(StateFileName.clips)) {
+            let clipsURL = directory.appendingPathComponent(StateFileName.clips)
+            let clipsMarker = "migrated:clips:\(clipsURL.standardizedFileURL.path)"
+            if readMeta(clipsMarker) == nil, let file = readClipsFile(clipsURL) {
                 if importClips(file.clips) { inserted = true }
+                setMeta(clipsMarker, value: "1")
             }
-            if let legacy = StateStore.readState(directory.appendingPathComponent(StateFileName.state)) {
+            let stateURL = directory.appendingPathComponent(StateFileName.state)
+            let stateMarker = "migrated:state:\(stateURL.standardizedFileURL.path)"
+            if readMeta(stateMarker) == nil, let legacy = StateStore.readState(stateURL) {
                 if importSnapshot(legacy) { inserted = true }
+                setMeta(stateMarker, value: "1")
             }
         }
-        if let stateSnapshot, importSnapshot(stateSnapshot) { inserted = true }
+        if let stateSnapshot,
+           (!stateSnapshot.clips.isEmpty || !stateSnapshot.knowledge.isEmpty || !stateSnapshot.selections.isEmpty),
+           importSnapshot(stateSnapshot) {
+            inserted = true
+        }
         return inserted
     }
 
@@ -433,7 +456,7 @@ public final class LocalSQLiteStore: @unchecked Sendable {
             kind: kind.isEmpty ? nil : kind,
             imageFile: imageFile.isEmpty ? nil : imageFile,
             filePaths: paths,
-            html: Data(base64Encoded: htmlText),
+            html: htmlText.isEmpty ? nil : Data(base64Encoded: htmlText),
             rtf: rtf,
             imageType: imageType.isEmpty ? nil : imageType,
             sourcePath: sourcePath.isEmpty ? nil : sourcePath,
@@ -493,6 +516,22 @@ public final class LocalSQLiteStore: @unchecked Sendable {
         defer { sqlite3_finalize(statement) }
         guard sqlite3_step(statement) == SQLITE_ROW else { return 0 }
         return sqlite3_column_int(statement, 0)
+    }
+
+    private func readMeta(_ key: String) -> String? {
+        guard let statement = prepare("SELECT value FROM meta WHERE key = ?") else { return nil }
+        defer { sqlite3_finalize(statement) }
+        bindText(statement, 1, key)
+        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        return columnText(statement, 0)
+    }
+
+    private func setMeta(_ key: String, value: String) {
+        guard let statement = prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)") else { return }
+        defer { sqlite3_finalize(statement) }
+        bindText(statement, 1, key)
+        bindText(statement, 2, value)
+        _ = sqlite3_step(statement)
     }
 
     private func errorMessage() -> String {

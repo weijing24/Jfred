@@ -1482,6 +1482,15 @@ final class AppModel {
         if old.autoUpdateCheck != preferences.autoUpdateCheck {
             retargetUpdateChannel()
         }
+        if old.clipboardRetentionText != preferences.clipboardRetentionText {
+            preferences.clipboardTextDays = Preferences.retentionDays(for: preferences.clipboardRetentionText)
+        }
+        if old.clipboardRetentionImages != preferences.clipboardRetentionImages {
+            preferences.clipboardImageDays = Preferences.retentionDays(for: preferences.clipboardRetentionImages)
+        }
+        if old.clipboardRetentionFiles != preferences.clipboardRetentionFiles {
+            preferences.clipboardFileDays = Preferences.retentionDays(for: preferences.clipboardRetentionFiles)
+        }
         if old.syncFolder != preferences.syncFolder {
             SupportPaths.storeSyncFolder(preferences.syncFolder)
             JfredStore.migrateImportedWorkflowsIfNeeded(syncFolder: preferences.syncFolder)
@@ -2702,6 +2711,14 @@ final class AppModel {
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
         guard WorkflowEngine.matches(frontmostBundleID: front, relatedApps: config.relatedApps, mode: config.relatedAppsMode) else { return }
         switch config.argument {
+        case .selection where Self.finderIsFrontmost():
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let paths = Accessibility.finderSelection()
+                let fallback = paths.isEmpty ? (Accessibility.selectedText() ?? "") : paths.joined(separator: "\n")
+                Task { @MainActor in
+                    self?.dispatchWorkflowHotkey(workflow: workflow, object: object, config: config, argument: fallback)
+                }
+            }
         case .finderSelection:
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let paths = Accessibility.finderSelection()
@@ -2777,7 +2794,7 @@ final class AppModel {
                 }
                 self.debugLine = state.logs.last.map { "\($0.title): \($0.detail)" } ?? "Workflow finished"
                 self.applyWorkflowEffects(state.effects)
-                if !state.keepLauncherOpen {
+                if !state.keepLauncherOpen, self.launcherVisible {
                     self.hideLauncher(reactivate: false)
                 }
             }
@@ -2976,8 +2993,9 @@ final class AppModel {
         let now = Date()
         var removed: [ClipItem] = []
         clips.removeAll { clip in
-            guard let days = retentionDays(for: clip) else { return false }
-            let expired = clip.date < now.addingTimeInterval(-Double(days) * 86_400)
+            let label = ClipboardRetention.label(forKind: clip.kind ?? "text", preferences: preferences)
+            guard let interval = ClipboardRetention.interval(for: label) else { return false }
+            let expired = clip.date < now.addingTimeInterval(-interval)
             if expired { removed.append(clip) }
             return expired
         }
@@ -2986,19 +3004,6 @@ final class AppModel {
             clips = Array(clips.prefix(preferences.clipboardLimit))
         }
         for clip in removed { deleteClipImageFile(clip) }
-    }
-
-    private func retentionDays(for clip: ClipItem) -> Int? {
-        let kind = clip.kind ?? "text"
-        let label = ClipboardRetention.label(forKind: kind, preferences: preferences)
-        if label == "never" { return nil }
-        let days: Int
-        switch kind {
-        case "image": days = preferences.clipboardImageDays
-        case "file": days = preferences.clipboardFileDays
-        default: days = preferences.clipboardTextDays
-        }
-        return days > 0 ? days : nil
     }
 
     private func deleteClipImageFile(_ clip: ClipItem) {

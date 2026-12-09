@@ -66,6 +66,12 @@ struct LocalSQLiteStoreTests {
         #expect(store.loadSelections()["item-1"] == SelectionStat(count: 4, lastSelected: when))
         #expect(FileManager.default.fileExists(atPath: legacy.appendingPathComponent(StateFileName.clips).path))
         #expect(FileManager.default.fileExists(atPath: legacy.appendingPathComponent(StateFileName.state).path))
+
+        // Clearing clips must not resurrect legacy clips.json on the next launch.
+        store.clearClips()
+        let third = store.migrateLegacyIfNeeded(legacyDirectories: [legacy], stateSnapshot: nil)
+        #expect(!third)
+        #expect(store.loadClips().isEmpty)
     }
 
     @Test func prunesEachClipKindAndReturnsImageFiles() throws {
@@ -105,6 +111,7 @@ struct LocalSQLiteStoreTests {
         ])
         let textHits = store.searchClips(query: "HELLO")
         #expect(textHits.map(\.text) == ["plain hello"])
+        #expect(textHits[0].html == nil)
         let ocrHits = store.searchClips(query: "invoice", kind: .image)
         #expect(ocrHits.count == 1)
         #expect(ocrHits[0].ocrText == "Invoice 42")

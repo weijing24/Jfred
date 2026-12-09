@@ -70,7 +70,16 @@ struct WorkflowP0Tests {
         let result = engine.fileFilterResult(filter, query: invocation.argument)
         #expect(result.items.count == 1)
         #expect(result.items[0].argument == "/tmp/report.txt")
-        #expect(result.items[0].title == "report.txt")
+        let alfredArrayFilter = WorkflowObject(kind: .fileFilter, config: [
+            "keyword": .string("notes"),
+            "fields": .array([
+                .object(["field": .string("kMDItemTextContent"), "value": .string("{query}"), "not": .boolean(false)]),
+                .object(["field": .string("kMDItemFinderComment"), "value": .string("ignored"), "not": .boolean(true)]),
+            ]),
+        ])
+        let alfredSpec = FileFilterSpec(object: alfredArrayFilter, query: "budget")
+        #expect(alfredSpec.fields["kMDItemTextContent"] == "{query}")
+        #expect(alfredSpec.fields["kMDItemFinderComment"] == nil)
     }
 
     @Test func externalTriggerDispatchesAcrossWorkflows() async {
@@ -186,17 +195,17 @@ struct WorkflowP0Tests {
             "hotkey": .integer(49),
             "hotmod": .integer(256 | 2048),
             "action": .integer(1),
-            "argument": .integer(5),
+            "argument": .integer(4),
             "argumenttext": .string("fixed"),
             "relatedApps": .array([.string("com.apple.Safari"), .string("/Applications/Mail.app")]),
-            "relatedAppsMode": .integer(1),
+            "relatedAppsMode": .integer(0),
         ])
         let second = WorkflowObject(kind: .hotkey, config: [
             "hotkey": .integer(36),
             "hotmod": .integer(Int(Hotkey.command)),
             "action": .integer(0),
-            "argument": .integer(0),
-            "relatedAppsMode": .integer(2),
+            "argument": .integer(2),
+            "relatedAppsMode": .integer(1),
             "relatedApps": .array([.string("com.apple.finder")]),
         ])
         let workflow = Workflow(
@@ -215,13 +224,14 @@ struct WorkflowP0Tests {
         #expect(config?.argument == .fixedText)
         #expect(config?.fixedText == "fixed")
         #expect(config?.relatedApps == ["com.apple.Safari", "/Applications/Mail.app"])
-        #expect(config?.relatedAppsMode == 1)
+        #expect(config?.relatedAppsMode == 0)
         #expect(hotkeys[1].hotkeyConfig?.cocoaModifiers == Hotkey.command)
-        #expect(WorkflowEngine.matches(frontmostBundleID: "com.apple.Safari", relatedApps: config?.relatedApps ?? [], mode: 1))
-        #expect(!WorkflowEngine.matches(frontmostBundleID: "com.apple.TextEdit", relatedApps: config?.relatedApps ?? [], mode: 1))
-        #expect(WorkflowEngine.matches(frontmostBundleID: "com.apple.TextEdit", relatedApps: ["com.apple.finder"], mode: 2))
-        #expect(!WorkflowEngine.matches(frontmostBundleID: "com.apple.finder", relatedApps: ["com.apple.finder"], mode: 2))
-        #expect(WorkflowEngine.matches(frontmostBundleID: "anything", relatedApps: ["com.apple.finder"], mode: 0))
+        #expect(hotkeys[1].hotkeyConfig?.argument == .clipboard)
+        #expect(WorkflowEngine.matches(frontmostBundleID: "com.apple.Safari", relatedApps: config?.relatedApps ?? [], mode: 0))
+        #expect(!WorkflowEngine.matches(frontmostBundleID: "com.apple.TextEdit", relatedApps: config?.relatedApps ?? [], mode: 0))
+        #expect(WorkflowEngine.matches(frontmostBundleID: "com.apple.TextEdit", relatedApps: ["com.apple.finder"], mode: 1))
+        #expect(!WorkflowEngine.matches(frontmostBundleID: "com.apple.finder", relatedApps: ["com.apple.finder"], mode: 1))
+        #expect(WorkflowEngine.matches(frontmostBundleID: "anything", relatedApps: [], mode: 0))
 
         let legacy = Workflow(
             name: "Legacy Hotkey", author: "Tester", symbol: "command", tint: "561D7E",

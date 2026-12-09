@@ -621,7 +621,18 @@ public struct FileFilterSpec: Sendable, Equatable {
         withSpace = config["withspace"]?.boolValue ?? true
         types = config.stringList("types")
         scopes = config.stringList("scopes")
-        fields = config.strings("fields")
+        var parsedFields = config.strings("fields")
+        if parsedFields.isEmpty, let fieldObjects = config["fields"]?.arrayValue {
+            for entry in fieldObjects {
+                guard let dict = entry.objectValue else { continue }
+                let field = dict[string: "field"].trimmingCharacters(in: .whitespacesAndNewlines)
+                let value = dict[string: "value"].trimmingCharacters(in: .whitespacesAndNewlines)
+                let negated = dict["not"]?.boolValue ?? false
+                guard !field.isEmpty, !value.isEmpty, !negated else { continue }
+                parsedFields[field] = value
+            }
+        }
+        fields = parsedFields
         anchorFields = config["anchorfields"]?.boolValue ?? false
         includeSystem = config["includesystem"]?.boolValue ?? false
         self.query = query
@@ -683,12 +694,13 @@ public struct WorkflowHotkeyConfig: Sendable, Equatable {
             cocoaModifiers = WorkflowHotkeyModifiers.cocoa(fromCarbon: stored)
         }
         action = (config[integer: "action"] == 1) ? .showInLauncher : .passThrough
+        // Matches WorkflowTriggerLabels.hotkeyArguments:
+        // 0 = None, 1 = Selection in macOS, 2 = Clipboard, 3 = Find Pasteboard, 4 = Text
         switch config[integer: "argument"] {
         case 1: argument = .selection
-        case 2: argument = .finderSelection
-        case 3: argument = .clipboard
-        case 4: argument = .findPasteboard
-        case 5: argument = .fixedText
+        case 2: argument = .clipboard
+        case 3: argument = .findPasteboard
+        case 4: argument = .fixedText
         default: argument = .none
         }
         let configured = config[string: "argumenttext"]

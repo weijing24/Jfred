@@ -449,7 +449,7 @@ public final class StateWriter: @unchecked Sendable {
         } else if let clips = snapshot.clips {
             unwrittenClips = clips
         }
-        guard var main = lastMain else { return }
+        guard snapshot.main != nil || mainHoldsSplitData, var main = lastMain else { return }
         main.clips = []
         main.usage = []
         main.knowledge = [:]

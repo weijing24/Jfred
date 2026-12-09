@@ -136,7 +136,8 @@ final class SpotlightSearch: @unchecked Sendable {
             clauses.append("(kMDItemDisplayName == \"\(term)*\"cdw || kMDItemFSName == \"\(term)*\"cdw)")
         }
         for (field, raw) in spec.fields {
-            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let expanded = raw.replacingOccurrences(of: "{query}", with: query)
+            let value = expanded.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !value.isEmpty else { continue }
             let attribute = fileFilterAttribute(field)
             let escaped = SpotlightPredicate.escape(value)
@@ -164,6 +165,7 @@ final class SpotlightSearch: @unchecked Sendable {
     }
 
     private static func isSystemPath(_ path: String) -> Bool {
+        if path.hasPrefix("/System/Applications/") || path == "/System/Applications" { return false }
         let prefixes = ["/System/", "/usr/", "/bin/", "/sbin/", "/Library/", "/private/"]
         if prefixes.contains(where: { path.hasPrefix($0) }) { return true }
         return path == "/System" || path == "/usr" || path == "/bin" || path == "/sbin" || path == "/Library"

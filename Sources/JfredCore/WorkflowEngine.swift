@@ -686,9 +686,10 @@ public struct WorkflowEngine: Sendable {
     public func fileFilterResult(_ input: WorkflowObject, query: String) -> WorkflowScriptFilterResult {
         let spec = FileFilterSpec(object: input, query: query)
         let provided = fileFilterProvider?(spec) ?? []
-        let items = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let items = trimmed.isEmpty || !spec.fields.isEmpty
             ? provided
-            : WorkflowScriptFilterParser.filter(provided, query: query, mode: 0)
+            : WorkflowScriptFilterParser.filter(provided, query: trimmed, mode: 0)
         return WorkflowScriptFilterResult(items: items)
     }
 
@@ -773,15 +774,17 @@ public struct WorkflowEngine: Sendable {
         }
     }
 
+    /// Evaluates Alfred's Hotkey Related Apps scope.
+    /// Empty `relatedApps` matches every app. Otherwise mode 0 = "have focus", mode 1 = "don't have focus".
     public static func matches(frontmostBundleID: String, relatedApps: [String], mode: Int) -> Bool {
+        guard !relatedApps.isEmpty else { return true }
         let front = frontmostBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let listed = relatedApps.contains { appMatches($0, frontmost: front) }
         switch mode {
         case 1:
-            return relatedApps.contains { appMatches($0, frontmost: front) }
-        case 2:
-            return !relatedApps.contains { appMatches($0, frontmost: front) }
+            return !listed
         default:
-            return true
+            return listed
         }
     }
 
@@ -958,8 +961,10 @@ public struct WorkflowEngine: Sendable {
         workflows: [Workflow],
         log: (String, String, Bool) -> WorkflowLogEntry
     ) async -> Processed {
-        let triggerID = object.config[string: "triggerid"].trimmingCharacters(in: .whitespacesAndNewlines)
-        let workflowID = object.config[string: "workflowid"].trimmingCharacters(in: .whitespacesAndNewlines)
+        let triggerID = WorkflowTemplate.expand(object.config[string: "triggerid"], query: frame.query, variables: frame.variables)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let workflowID = WorkflowTemplate.expand(object.config[string: "workflowid"], query: frame.query, variables: frame.variables)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let passVariables = object.config["passthroughvars"]?.boolValue ?? true
         guard frame.callDepth + 1 < Self.maxExternalTriggerDepth else {
             return Processed(log: log("Stopped after \(Self.maxExternalTriggerDepth) external trigger calls.", "", true), effects: [], next: [])
@@ -976,15 +981,14 @@ public struct WorkflowEngine: Sendable {
         if passVariables {
             variables.merge(frame.variables) { _, incoming in incoming }
         }
-        let invocation = WorkflowInvocation(
-            workflowID: target.id,
-            inputID: input.id,
-            keyword: "",
-            argument: frame.query,
-            variables: variables
-        )
         let nested = WorkflowEngine(workflow: target, runner: runner, environment: environment, allWorkflows: workflows, fileFilterProvider: fileFilterProvider)
-        let state = await nested.run(invocation: invocation, allWorkflows: workflows, depth: frame.callDepth + 1)
+        var state = WorkflowRunState(pending: [
+            WorkflowFrame(objectID: input.id, arguments: frame.arguments, variables: variables, modifier: frame.modifier, closeVitor: frame.closeVitor, callDepth: frame.callDepth + 1)
+        ], keepLauncherOpen: frame.closeVitor)
+        while !state.finished {
+            let didStep = await nested.step(&state, workflows: workflows)
+            if !didStep { break }
+        }
         let nestedDetail = state.logs.map(\.detail).filter { !$0.isEmpty }.joined(separator: "\n")
         let summary = "Called \(target.name) / \(triggerID)"
         let entry = log(nestedDetail.isEmpty ? summary : "\(summary)\n\(nestedDetail)", "", state.logs.contains { $0.isError })

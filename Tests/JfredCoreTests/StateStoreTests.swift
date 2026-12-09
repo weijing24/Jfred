@@ -442,6 +442,22 @@ struct StateStoreTests {
         let again = StateStore.load(syncDirectory: sync, localDirectory: local)
         #expect(again.clips.map(\.text) == [secret])
         #expect(again.state?.knowledge["local-key"] == "local-value")
+
+        // A clips-only write must update local SQLite without rewriting synced state.json.
+        let syncStateURL = sync.appendingPathComponent(StateFileName.state)
+        let sentinel = Date(timeIntervalSince1970: 1_000_000)
+        try FileManager.default.setAttributes([.modificationDate: sentinel], ofItemAtPath: syncStateURL.path)
+        let secondClip = ClipItem(text: "second-local-clip", date: Self.base.addingTimeInterval(10), kind: "text")
+        writer.submit(
+            StateWriter.Snapshot(clips: [secondClip]),
+            syncDirectory: sync,
+            localDirectory: local
+        )
+        writer.flush()
+        let mtime = try FileManager.default.attributesOfItem(atPath: syncStateURL.path)[.modificationDate] as? Date
+        #expect(mtime == sentinel)
+        let afterClipWrite = StateStore.load(syncDirectory: sync, localDirectory: local)
+        #expect(afterClipWrite.clips.map(\.text) == ["second-local-clip"])
     }
 
     @Test func snapshotMergeKeepsTheNewestOfEachSection() {
