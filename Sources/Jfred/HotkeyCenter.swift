@@ -1,54 +1,69 @@
 import Carbon
 import Foundation
 
+enum HotkeyRegistration: Equatable, Sendable {
+    case registered
+    case conflictWithApp(existingLabel: String)
+    case systemFailure
+}
+
 final class HotkeyCenter: @unchecked Sendable {
     static let shared = HotkeyCenter()
+    private struct Record {
+        var ref: EventHotKeyRef
+        var keyCode: UInt32
+        var modifiers: UInt32
+        var label: String
+        var handler: () -> Void
+    }
+
     private var handlerRef: EventHandlerRef?
-    private var refs: [UInt32: EventHotKeyRef] = [:]
-    private var handlers: [UInt32: () -> Void] = [:]
+    private var records: [UInt32: Record] = [:]
     private let lock = NSLock()
 
-    func register(id: UInt32, keyCode: UInt32, modifiers: UInt32, handler: @escaping () -> Void) -> Bool {
+    func register(id: UInt32, keyCode: UInt32, modifiers: UInt32, label: String, handler: @escaping () -> Void) -> HotkeyRegistration {
         installIfNeeded()
         unregister(id: id)
         lock.lock()
-        handlers[id] = handler
+        if let existing = records.first(where: { $0.value.keyCode == keyCode && $0.value.modifiers == modifiers }) {
+            let name = existing.value.label
+            lock.unlock()
+            return .conflictWithApp(existingLabel: name.isEmpty ? "another shortcut" : name)
+        }
         lock.unlock()
         var ref: EventHotKeyRef?
         let hotkeyID = EventHotKeyID(signature: 0x4A4C4652, id: id)
         let status = RegisterEventHotKey(keyCode, modifiers, hotkeyID, GetApplicationEventTarget(), 0, &ref)
         guard status == noErr, let ref else {
-            lock.lock()
-            handlers[id] = nil
-            lock.unlock()
-            return false
+            if status == eventHotKeyExistsErr {
+                return .conflictWithApp(existingLabel: "another app")
+            }
+            return .systemFailure
         }
         lock.lock()
-        refs[id] = ref
+        records[id] = Record(ref: ref, keyCode: keyCode, modifiers: modifiers, label: label, handler: handler)
         lock.unlock()
-        return true
+        return .registered
     }
 
     func unregister(id: UInt32) {
         lock.lock()
-        let ref = refs.removeValue(forKey: id)
-        handlers[id] = nil
+        let ref = records.removeValue(forKey: id)?.ref
         lock.unlock()
         if let ref { UnregisterEventHotKey(ref) }
     }
 
     func suspend() {
         lock.lock()
-        let current = refs
-        refs.removeAll()
-        handlers.removeAll()
+        let current = records
+        records.removeAll()
         lock.unlock()
-        for (_, ref) in current { UnregisterEventHotKey(ref) }
+        for (_, record) in current { UnregisterEventHotKey(record.ref) }
     }
 
     fileprivate func fire(_ id: UInt32) {
         lock.lock()
-        let handler = handlers[id]
+        let handler = records[id]?.handler
         lock.unlock()
         handler?()
     }

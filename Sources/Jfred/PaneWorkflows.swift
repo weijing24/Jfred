@@ -174,6 +174,14 @@ struct WorkflowsPane: View {
                     .padding(.horizontal, 10)
                     .padding(.bottom, 4)
             }
+            if !model.workflowHotkeyWarnings.isEmpty {
+                Text(model.workflowHotkeyWarnings.joined(separator: "\n"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 4)
+            }
 
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -1580,7 +1588,10 @@ struct WorkflowEditor: View {
         case .textView:
             field("File", model.bindWorkflowString(workflowID, object.id, "inputfile"))
 
-        case .userInterface, .unknown:
+        case .fileFilter:
+            field("Keyword", model.bindWorkflowString(workflowID, object.id, "keyword"))
+
+        case .userInterface, .userInterfaceImage, .userInterfaceGrid, .userInterfacePDF, .unknown:
             Text("This object type is preserved but not executable in Jfred.")
                 .font(.system(size: 10)).foregroundStyle(.secondary)
         }
@@ -2261,6 +2272,7 @@ private extension WorkflowObjectKind {
         case .keyword: return "Use a keyword to start a workflow."
         case .scriptFilter: return "Dynamically populate results with a script."
         case .listFilter: return "A fixed list filtered locally."
+        case .fileFilter: return "Search files with a File Filter."
         case .runScript: return "Run commands in macOS using any language."
         case .appleScript: return "Control another app with AppleScript."
         case .terminal: return "Run a command in Terminal."
@@ -2285,7 +2297,7 @@ private extension WorkflowObjectKind {
         case .universalAction: return "Show this workflow in Universal Actions."
         case .automationTask: return "Run an Alfred Automation Task."
         case .textView: return "Show text in a window."
-        case .userInterface: return "Show a user interface object."
+        case .userInterface, .userInterfaceImage, .userInterfaceGrid, .userInterfacePDF: return "Show a user interface object."
         case .unknown: return "Unknown object."
         }
     }

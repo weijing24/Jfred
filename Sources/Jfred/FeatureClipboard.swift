@@ -29,18 +29,15 @@ extension FeaturesPane {
             }
             SettingsNote("When disabled, the clipboard viewer can still show your snippets.")
             SettingsLabeled(title: "Viewer Hotkey:") {
-                HStack(spacing: 8) {
-                    Text("⌥⌘C")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(JfredColor.hotkey)
-                        .frame(width: 180, height: 26, alignment: .leading)
-                        .padding(.horizontal, 8)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(Color.white))
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.black.opacity(0.12)))
-                    Text(model.clipboardHotkeyWarning.isEmpty ? "Opens the clipboard viewer" : model.clipboardHotkeyWarning)
-                        .font(.system(size: 11))
-                        .foregroundStyle(model.clipboardHotkeyWarning.isEmpty ? JfredColor.sub : Color.red)
-                }
+                HotkeyRecorder(
+                    hotkey: model.preferences.clipboardHotkey,
+                    warning: model.clipboardHotkeyWarning,
+                    reset: Hotkey.clipboardDefault,
+                    onSet: { model.preferences.clipboardHotkey = $0 },
+                    onRecording: { focused in
+                        if focused { HotkeyCenter.shared.suspend() } else { model.applyHotkeys() }
+                    }
+                )
             }
             SettingsLabeled(title: "Viewer Keyword:") {
                 Toggle("", isOn: model.bindPref(\.clipboardEnabled))

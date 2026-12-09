@@ -70,7 +70,7 @@ final class LauncherController {
                 self.pinnedCenterX = window.frame.midX
             }
         }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
             return self.handle(event)
         }
@@ -382,6 +382,11 @@ final class LauncherController {
         guard model.launcherVisible, panel?.isKeyWindow == true else { return event }
         if defersToInputMethod(event) { return event }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.type == .flagsChanged {
+            model.setWorkflowModifiers(flags)
+            return event
+        }
+        model.setWorkflowModifiers(flags)
         if model.actionPanelVisible {
             if flags.contains(.command),
                let chars = event.charactersIgnoringModifiers,

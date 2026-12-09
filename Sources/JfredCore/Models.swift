@@ -12,6 +12,9 @@ public struct Hotkey: Codable, Equatable, Sendable {
     public static let screenshotDefault = Hotkey(keyCode: 49, modifiers: Hotkey.controlOptionShiftCommand)
     public static let fallback = Hotkey(keyCode: 49, modifiers: Hotkey.controlOption)
 
+    public static let clipboardDefault = Hotkey(keyCode: 8, modifiers: Hotkey.command | Hotkey.option)
+    public static let selectionDefault = Hotkey(keyCode: 42, modifiers: Hotkey.command | Hotkey.option)
+
     public static let command: UInt = 1 << 20
     public static let shift: UInt = 1 << 17
     public static let option: UInt = 1 << 19
@@ -195,6 +198,11 @@ public struct Preferences: Codable, Equatable, Sendable {
     public var clipboardRetentionText: String
     public var clipboardRetentionImages: String
     public var clipboardRetentionFiles: String
+    /// Per-type retention in days. Missing keys in older `state.json` files are
+    /// derived from the matching retention label (`3 months` is 90 days).
+    public var clipboardTextDays: Int
+    public var clipboardImageDays: Int
+    public var clipboardFileDays: Int
     public var clipboardViewerKeyword: String
     public var clipboardClearKeyword: String
     public var clipboardClearKeywordEnabled: Bool
@@ -206,6 +214,10 @@ public struct Preferences: Codable, Equatable, Sendable {
     public var snippetWordBased: Bool
     public var snippetExpandPlaySound: Bool
     public var snippetExpandRestoreClipboard: Bool
+    public var snippetIgnoreApps: [String]
+    public var snippetExpandImmediately: Bool
+    public var clipboardHotkey: Hotkey
+    public var selectionHotkey: Hotkey
 
     // Large type.
     public var largeTypeBackgroundMode: String
@@ -361,6 +373,9 @@ public struct Preferences: Codable, Equatable, Sendable {
         clipboardRetentionText = "3 months"
         clipboardRetentionImages = "3 months"
         clipboardRetentionFiles = "3 months"
+        clipboardTextDays = Self.retentionDays(for: "3 months")
+        clipboardImageDays = Self.retentionDays(for: "3 months")
+        clipboardFileDays = Self.retentionDays(for: "3 months")
         clipboardViewerKeyword = "clipboard"
         clipboardClearKeyword = "clear"
         clipboardClearKeywordEnabled = true
@@ -370,6 +385,10 @@ public struct Preferences: Codable, Equatable, Sendable {
         snippetWordBased = true
         snippetExpandPlaySound = true
         snippetExpandRestoreClipboard = true
+        snippetIgnoreApps = []
+        snippetExpandImmediately = false
+        clipboardHotkey = Hotkey.clipboardDefault
+        selectionHotkey = Hotkey.selectionDefault
         largeTypeBackgroundMode = "fit"
         largeTypeAutoHide = true
         largeTypeShowOnMouseScreen = false
@@ -439,9 +458,12 @@ public struct Preferences: Codable, Equatable, Sendable {
         case clipboardIgnoreUniversalText, clipboardIgnoreUniversalFiles
         case clipboardKeepText, clipboardKeepImages, clipboardKeepFiles, clipboardRetention
         case clipboardRetentionText, clipboardRetentionImages, clipboardRetentionFiles
+        case clipboardTextDays, clipboardImageDays, clipboardFileDays
         case clipboardViewerKeyword, clipboardClearKeyword, clipboardClearKeywordEnabled
         case snippetKeyword, snippetShowKeywordInResult, snippetMatching, snippetWordBased
         case snippetExpandPlaySound, snippetExpandRestoreClipboard
+        case snippetIgnoreApps, snippetExpandImmediately
+        case clipboardHotkey, selectionHotkey
         case largeTypeBackgroundMode, largeTypeAutoHide, largeTypeShowOnMouseScreen
         case noPreviewTypes, noPreviewPaths
         case systemKeywords, systemConfirm, systemDisabled, ejectScope, ejectAllEnabled, ejectExclusions
@@ -542,6 +564,9 @@ public struct Preferences: Codable, Equatable, Sendable {
         clipboardRetentionText = value(.clipboardRetentionText, d.clipboardRetentionText)
         clipboardRetentionImages = value(.clipboardRetentionImages, d.clipboardRetentionImages)
         clipboardRetentionFiles = value(.clipboardRetentionFiles, d.clipboardRetentionFiles)
+        clipboardTextDays = value(.clipboardTextDays, Self.retentionDays(for: clipboardRetentionText))
+        clipboardImageDays = value(.clipboardImageDays, Self.retentionDays(for: clipboardRetentionImages))
+        clipboardFileDays = value(.clipboardFileDays, Self.retentionDays(for: clipboardRetentionFiles))
         clipboardViewerKeyword = value(.clipboardViewerKeyword, d.clipboardViewerKeyword)
         clipboardClearKeyword = value(.clipboardClearKeyword, d.clipboardClearKeyword)
         clipboardClearKeywordEnabled = value(.clipboardClearKeywordEnabled, d.clipboardClearKeywordEnabled)
@@ -551,6 +576,10 @@ public struct Preferences: Codable, Equatable, Sendable {
         snippetWordBased = value(.snippetWordBased, d.snippetWordBased)
         snippetExpandPlaySound = value(.snippetExpandPlaySound, d.snippetExpandPlaySound)
         snippetExpandRestoreClipboard = value(.snippetExpandRestoreClipboard, d.snippetExpandRestoreClipboard)
+        snippetIgnoreApps = value(.snippetIgnoreApps, d.snippetIgnoreApps)
+        snippetExpandImmediately = value(.snippetExpandImmediately, d.snippetExpandImmediately)
+        clipboardHotkey = value(.clipboardHotkey, d.clipboardHotkey)
+        selectionHotkey = value(.selectionHotkey, d.selectionHotkey)
         largeTypeBackgroundMode = value(.largeTypeBackgroundMode, d.largeTypeBackgroundMode)
         largeTypeAutoHide = value(.largeTypeAutoHide, d.largeTypeAutoHide)
         largeTypeShowOnMouseScreen = value(.largeTypeShowOnMouseScreen, d.largeTypeShowOnMouseScreen)
@@ -636,6 +665,12 @@ public struct Preferences: Codable, Equatable, Sendable {
         }
     }
 
+    /// Days for a clipboard retention label. Unknown labels use 90 days, matching "3 months".
+    public static func retentionDays(for label: String) -> Int {
+        guard let seconds = ClipboardRetention.interval(for: label) else { return 90 }
+        return max(1, Int((seconds / 86_400).rounded()))
+    }
+
     public func resolvedURL(for search: WebSearch, query: String) -> String {
         let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
         return search.urlTemplate
@@ -709,6 +744,12 @@ public struct Snippet: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public enum ClipKind: String, Codable, Equatable, Sendable {
+    case text
+    case image
+    case file
+}
+
 public struct ClipItem: Codable, Equatable, Sendable, Identifiable {
     public var id: UUID
     public var text: String
@@ -726,8 +767,10 @@ public struct ClipItem: Codable, Equatable, Sendable, Identifiable {
     /// Bundle path of the app that owned the pasteboard when this clip was copied.
     public var sourcePath: String?
     public var sourceName: String?
+    /// Text recognized from an image clip. Empty for clips saved before OCR.
+    public var ocrText: String
 
-    public init(id: UUID = UUID(), text: String, date: Date, kind: String? = nil, imageFile: String? = nil, filePaths: [String]? = nil, html: Data? = nil, rtf: Data? = nil, imageType: String? = nil, sourcePath: String? = nil, sourceName: String? = nil) {
+    public init(id: UUID = UUID(), text: String, date: Date, kind: String? = nil, imageFile: String? = nil, filePaths: [String]? = nil, html: Data? = nil, rtf: Data? = nil, imageType: String? = nil, sourcePath: String? = nil, sourceName: String? = nil, ocrText: String = "") {
         self.id = id
         self.text = text
         self.date = date
@@ -739,6 +782,45 @@ public struct ClipItem: Codable, Equatable, Sendable, Identifiable {
         self.imageType = imageType
         self.sourcePath = sourcePath
         self.sourceName = sourceName
+        self.ocrText = ocrText
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, text, date, kind, imageFile, filePaths, html, rtf, imageType, sourcePath, sourceName, ocrText
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        text = try container.decode(String.self, forKey: .text)
+        date = try container.decode(Date.self, forKey: .date)
+        kind = try container.decodeIfPresent(String.self, forKey: .kind)
+        imageFile = try container.decodeIfPresent(String.self, forKey: .imageFile)
+        filePaths = try container.decodeIfPresent([String].self, forKey: .filePaths)
+        html = try container.decodeIfPresent(Data.self, forKey: .html)
+        rtf = try container.decodeIfPresent(Data.self, forKey: .rtf)
+        imageType = try container.decodeIfPresent(String.self, forKey: .imageType)
+        sourcePath = try container.decodeIfPresent(String.self, forKey: .sourcePath)
+        sourceName = try container.decodeIfPresent(String.self, forKey: .sourceName)
+        ocrText = try container.decodeIfPresent(String.self, forKey: .ocrText) ?? ""
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(text, forKey: .text)
+        try container.encode(date, forKey: .date)
+        try container.encodeIfPresent(kind, forKey: .kind)
+        try container.encodeIfPresent(imageFile, forKey: .imageFile)
+        try container.encodeIfPresent(filePaths, forKey: .filePaths)
+        try container.encodeIfPresent(html, forKey: .html)
+        try container.encodeIfPresent(rtf, forKey: .rtf)
+        try container.encodeIfPresent(imageType, forKey: .imageType)
+        try container.encodeIfPresent(sourcePath, forKey: .sourcePath)
+        try container.encodeIfPresent(sourceName, forKey: .sourceName)
+        if !ocrText.isEmpty {
+            try container.encode(ocrText, forKey: .ocrText)
+        }
     }
 }
 

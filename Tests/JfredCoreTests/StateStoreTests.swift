@@ -398,6 +398,52 @@ struct StateStoreTests {
         #expect(loaded.state?.snippets.count == 1)
     }
 
+    @Test func syncDirectoryOmitsClipboardAndKeepsLocalSQLite() throws {
+        let sync = try Self.makeDirectory()
+        let local = try Self.makeDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: sync)
+            try? FileManager.default.removeItem(at: local)
+        }
+        let secret = "clipboard-secret-text"
+        var state = Self.sampleState(
+            clips: [ClipItem(text: secret, date: Self.base, kind: "text", ocrText: "ocr-secret")],
+            usage: Self.usage(2)
+        )
+        state.knowledge = ["local-key": "local-value"]
+        let writer = StateWriter()
+        writer.submit(
+            StateWriter.Snapshot(main: state, clips: state.clips, usage: state.usage),
+            syncDirectory: sync,
+            localDirectory: local
+        )
+        writer.flush()
+
+        let syncState = try String(contentsOf: sync.appendingPathComponent(StateFileName.state), encoding: .utf8)
+        #expect(!syncState.contains(secret))
+        #expect(!syncState.contains("ocr-secret"))
+        #expect(!syncState.contains("local-value"))
+        #expect(syncState.contains("Alpha"))
+        #expect(syncState.contains("Regards"))
+        #expect(!FileManager.default.fileExists(atPath: sync.appendingPathComponent(StateFileName.clips).path))
+        #expect(!FileManager.default.fileExists(atPath: sync.appendingPathComponent("jfred-local.sqlite").path))
+        #expect(FileManager.default.fileExists(atPath: local.appendingPathComponent(LocalSQLiteStore.fileName).path))
+        #expect(FileManager.default.fileExists(atPath: local.appendingPathComponent(StateFileName.usage).path))
+        #expect(!FileManager.default.fileExists(atPath: sync.appendingPathComponent(StateFileName.usage).path))
+
+        let loaded = StateStore.load(syncDirectory: sync, localDirectory: local)
+        #expect(loaded.clips.map(\.text) == [secret])
+        #expect(loaded.clips.first?.ocrText == "ocr-secret")
+        #expect(loaded.state?.knowledge["local-key"] == "local-value")
+        #expect(loaded.state?.selections.isEmpty == false)
+        #expect(loaded.usage.count == 2)
+        #expect(loaded.state?.preferences.clipboardLimit == 321)
+
+        let again = StateStore.load(syncDirectory: sync, localDirectory: local)
+        #expect(again.clips.map(\.text) == [secret])
+        #expect(again.state?.knowledge["local-key"] == "local-value")
+    }
+
     @Test func snapshotMergeKeepsTheNewestOfEachSection() {
         var older = StateWriter.Snapshot(main: Self.sampleState(), clips: Self.clips(1))
         older.merge(StateWriter.Snapshot(clips: Self.clips(3), usage: Self.usage(2)))

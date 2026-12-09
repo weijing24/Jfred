@@ -255,6 +255,17 @@ struct CoreTests {
         #expect(image?.badgeName == "Safari")
     }
 
+    @Test func clipboardViewerMatchesOCRText() {
+        var context = SearchContext()
+        context.preferences.clipboardEnabled = true
+        context.preferences.clipboardSnippetsAtTop = false
+        context.clips = [ClipItem(text: "Image", date: Date(), kind: "image", imageFile: "/tmp/clip.png", ocrText: "Invoice 4421")]
+        let rows = Search.results(for: "clipboard 4421", context: context)
+        #expect(rows.contains { $0.kind == "clipboard" && $0.subtitle.contains("Invoice") })
+        let miss = Search.results(for: "clipboard absent", context: context)
+        #expect(!miss.contains { $0.kind == "clipboard" })
+    }
+
     @Test func clipboardViewerIncludesSnippets() {
         var context = SearchContext()
         context.preferences.clipboardEnabled = true

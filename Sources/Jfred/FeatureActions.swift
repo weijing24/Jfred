@@ -46,16 +46,17 @@ extension FeaturesPane {
                 }
                 SettingsNote("Use these options to tweak how else you can show the action panel. If → is selected, use ⇧→ in views which use → for navigation.")
                 SettingsLabeled(title: "Selection Hotkey:") {
-                    Text("⌥⌘\\")
-                        .font(.system(size: 12, design: .monospaced))
+                    HotkeyRecorder(
+                        hotkey: model.preferences.selectionHotkey,
+                        warning: model.selectionHotkeyWarning,
+                        reset: Hotkey.selectionDefault,
+                        onSet: { model.preferences.selectionHotkey = $0 },
+                        onRecording: { focused in
+                            if focused { HotkeyCenter.shared.suspend() } else { model.applyHotkeys() }
+                        }
+                    )
                 }
-                SettingsNote("⌥⌘\\ shows actions for the current selection in macOS. The shortcut is fixed.")
-                if !model.selectionHotkeyWarning.isEmpty {
-                    Text(model.selectionHotkeyWarning)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.red)
-                        .padding(.leading, 130)
-                }
+                SettingsNote("Shows actions for the current selection in macOS. Click the field and press a new shortcut. Reset restores ⌥⌘\\.")
                 SettingsLabeled(title: "Action Ordering:") {
                     Toggle("Sort actions by last used per type", isOn: model.bindPref(\.uaSortByUsage))
                         .toggleStyle(.checkbox)

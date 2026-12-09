@@ -1,3 +1,5 @@
+import AppKit
+import JfredCore
 import SwiftUI
 
 /// Segmented tab strip used at the top of feature pages.
@@ -188,6 +190,50 @@ struct PageSurface<Content: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Color.clear)
+    }
+}
+
+/// Click-to-record hotkey field. Suspends global hotkeys while focused so the current shortcut can be captured.
+struct HotkeyRecorder: View {
+    var hotkey: Hotkey
+    var warning: String
+    var reset: Hotkey
+    var onSet: (Hotkey) -> Void
+    var onRecording: (Bool) -> Void
+
+    @State private var focused = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                ZStack {
+                    HotkeyGlyphs(hotkey: hotkey, prominent: false)
+                    HotkeyCapture(
+                        onSet: { code, flags in
+                            onSet(Hotkey(keyCode: code, modifiers: flags))
+                        },
+                        onFocus: { value in
+                            focused = value
+                            onRecording(value)
+                        }
+                    )
+                }
+                .frame(width: 180, height: 26)
+                .padding(.horizontal, 8)
+                .background(RoundedRectangle(cornerRadius: 5).fill(Color.white))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5)
+                        .stroke(focused ? Color(nsColor: .keyboardFocusIndicatorColor) : Color.black.opacity(0.12), lineWidth: focused ? 2 : 1)
+                )
+                Button("Reset") { onSet(reset) }
+                if !warning.isEmpty {
+                    Text(warning)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.red)
+                        .lineLimit(2)
+                }
+            }
+        }
     }
 }
 

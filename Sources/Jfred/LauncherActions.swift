@@ -28,6 +28,7 @@ struct LauncherAction: Identifiable, Equatable {
         case copyFile
         case openPath
         case unavailable
+        case workflowUniversal
     }
 
     var kind: Kind

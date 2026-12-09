@@ -168,6 +168,58 @@ public enum StateStore {
         return LoadedState(state: state, usedBackup: usedBackup, clips: clips, usage: usage, sectionsToWrite: toWrite, protectedSections: protected)
     }
 
+    /// Loads synced preferences from `syncDirectory` and clipboard, knowledge,
+    /// selections and usage from `localDirectory`. Legacy JSON is imported into
+    /// SQLite without being deleted. The returned `DiskState` is the in-memory
+    /// join; the synced file is left unchanged until the next isolated write.
+    public static func load(syncDirectory: URL, localDirectory: URL) -> LoadedState {
+        let fileManager = FileManager.default
+        var state = readState(syncDirectory.appendingPathComponent(StateFileName.state))
+        var usedBackup = false
+        if state == nil, let backup = readState(syncDirectory.appendingPathComponent(StateFileName.backup)) {
+            state = backup
+            usedBackup = true
+        }
+        var protected: StateSections = []
+        let legacyUsage = state?.usage ?? []
+        let legacyClips = state?.clips ?? []
+        let legacyKnowledge = state?.knowledge ?? [:]
+        let legacySelections = state?.selections ?? [:]
+
+        let localUsage: UsageHistoryFile? = readSection(localDirectory, StateFileName.usage, fileManager: fileManager, protecting: .usage, in: &protected)
+        var syncedUsage: UsageHistoryFile?
+        if localDirectory.standardizedFileURL != syncDirectory.standardizedFileURL {
+            syncedUsage = readSection(syncDirectory, StateFileName.usage, fileManager: fileManager, protecting: [], in: &protected)
+        }
+        var usage = localUsage?.usage ?? syncedUsage?.usage ?? []
+        if localUsage != nil, let syncedUsage {
+            usage = mergeUsage(usage, legacy: syncedUsage.usage)
+        }
+        usage = mergeUsage(usage, legacy: legacyUsage)
+
+        var clips = legacyClips
+        var knowledge = legacyKnowledge
+        var selections = legacySelections
+        if let store = try? LocalSQLiteStore(directory: localDirectory) {
+            store.migrateLegacyIfNeeded(legacyDirectories: [localDirectory, syncDirectory], stateSnapshot: state)
+            clips = store.loadClips()
+            knowledge = store.loadKnowledge()
+            selections = store.loadSelections()
+        }
+
+        var toWrite: StateSections = []
+        if !legacyClips.isEmpty || !legacyKnowledge.isEmpty || !legacySelections.isEmpty {
+            toWrite.formUnion(.main)
+        }
+        if !legacyUsage.isEmpty { toWrite.formUnion(.usage) }
+
+        state?.clips = clips
+        state?.usage = usage
+        state?.knowledge = knowledge
+        state?.selections = selections
+        return LoadedState(state: state, usedBackup: usedBackup, clips: clips, usage: usage, sectionsToWrite: toWrite, protectedSections: protected)
+    }
+
     /// The history from `clips.json` with clips still in `state.json`. An older
     /// Jfred run after a downgrade starts from an empty history, so clips it
     /// recorded are newer and go first (`legacyIsNewer`). A clip in both
@@ -247,25 +299,44 @@ public final class StateWriter: @unchecked Sendable {
         public var main: DiskState?
         public var clips: [ClipItem]?
         public var usage: [UsageEvent]?
+        /// Synced folder. Nil keeps the directory passed to `submit(_:to:)`.
+        public var syncDirectory: URL?
+        /// Local folder. Nil uses `syncDirectory`, then the `submit` directory.
+        public var localDirectory: URL?
 
-        public init(main: DiskState? = nil, clips: [ClipItem]? = nil, usage: [UsageEvent]? = nil) {
+        public init(main: DiskState? = nil, clips: [ClipItem]? = nil, usage: [UsageEvent]? = nil, syncDirectory: URL? = nil, localDirectory: URL? = nil) {
             self.main = main
             self.clips = clips
             self.usage = usage
+            self.syncDirectory = syncDirectory
+            self.localDirectory = localDirectory
         }
 
         public var isEmpty: Bool { main == nil && clips == nil && usage == nil }
+
+        /// True when this snapshot names a local folder, so clipboard history
+        /// goes to SQLite instead of `clips.json`.
+        var isolatesLocalData: Bool { syncDirectory != nil || localDirectory != nil }
 
         mutating func merge(_ newer: Snapshot) {
             if let main = newer.main { self.main = main }
             if let clips = newer.clips { self.clips = clips }
             if let usage = newer.usage { self.usage = usage }
+            if let syncDirectory = newer.syncDirectory { self.syncDirectory = syncDirectory }
+            if let localDirectory = newer.localDirectory { self.localDirectory = localDirectory }
         }
+    }
+
+    private struct PendingWrite {
+        var snapshot: Snapshot
+        var syncDirectory: URL
+        var localDirectory: URL
+        var isolated: Bool
     }
 
     private let queue = DispatchQueue(label: "dev.jim.jfred.state", qos: .utility)
     private let lock = NSLock()
-    private var pending: (snapshot: Snapshot, directory: URL)?
+    private var pending: PendingWrite?
 
     // Only touched on `queue`.
     private var canOverwriteStateFile = true
@@ -299,20 +370,19 @@ public final class StateWriter: @unchecked Sendable {
 
     public func submit(_ snapshot: Snapshot, to directory: URL) {
         guard !snapshot.isEmpty else { return }
-        lock.lock()
-        if var current = pending, current.directory == directory {
-            current.snapshot.merge(snapshot)
-            pending = current
-        } else if let current = pending {
-            // The support folder moved: everything goes to the new place.
-            var merged = current.snapshot
-            merged.merge(snapshot)
-            pending = (merged, directory)
-        } else {
-            pending = (snapshot, directory)
-        }
-        lock.unlock()
-        queue.async { self.drain() }
+        let sync = snapshot.syncDirectory ?? directory
+        let local = snapshot.localDirectory ?? sync
+        let isolated = snapshot.isolatesLocalData
+        enqueue(snapshot, sync: sync, local: local, isolated: isolated)
+    }
+
+    /// Writes synced `state.json` to `syncDirectory` and local usage plus SQLite
+    /// rows to `localDirectory`. `localDirectory` defaults to `syncDirectory`.
+    public func submit(_ snapshot: Snapshot, syncDirectory: URL, localDirectory: URL? = nil) {
+        var copy = snapshot
+        copy.syncDirectory = syncDirectory
+        copy.localDirectory = localDirectory ?? syncDirectory
+        submit(copy, to: syncDirectory)
     }
 
     /// Blocks until the write in progress and every submitted snapshot are on
@@ -332,7 +402,61 @@ public final class StateWriter: @unchecked Sendable {
         pending = nil
         lock.unlock()
         guard let next else { return }
-        write(next.snapshot, to: next.directory)
+        if next.isolated {
+            writeIsolated(next.snapshot, syncDirectory: next.syncDirectory, localDirectory: next.localDirectory)
+        } else {
+            write(next.snapshot, to: next.syncDirectory)
+        }
+    }
+
+    private func enqueue(_ snapshot: Snapshot, sync: URL, local: URL, isolated: Bool) {
+        lock.lock()
+        if var current = pending, current.syncDirectory == sync, current.localDirectory == local, current.isolated == isolated {
+            current.snapshot.merge(snapshot)
+            pending = current
+        } else if let current = pending {
+            var merged = current.snapshot
+            merged.merge(snapshot)
+            pending = PendingWrite(snapshot: merged, syncDirectory: sync, localDirectory: local, isolated: isolated || current.isolated)
+        } else {
+            pending = PendingWrite(snapshot: snapshot, syncDirectory: sync, localDirectory: local, isolated: isolated)
+        }
+        lock.unlock()
+        queue.async { self.drain() }
+    }
+
+    /// Synced `state.json` keeps preferences, snippets and workflows only.
+    /// Clipboard rows, knowledge and selections stay in the local database.
+    private func writeIsolated(_ snapshot: Snapshot, syncDirectory: URL, localDirectory: URL) {
+        lastDirectory = syncDirectory
+        if let main = snapshot.main { lastMain = main }
+        if let usage = snapshot.usage ?? unwrittenUsage {
+            if writeSplit(.usage, UsageHistoryFile(usage: usage), named: StateFileName.usage, in: localDirectory) {
+                unwrittenUsage = nil
+            } else {
+                unwrittenUsage = usage
+            }
+        }
+        if let store = try? LocalSQLiteStore(directory: localDirectory) {
+            if let clips = snapshot.clips {
+                store.replaceClips(clips)
+            }
+            if let main = snapshot.main {
+                store.replaceKnowledge(main.knowledge)
+                store.replaceSelections(main.selections)
+            }
+            unwrittenClips = nil
+        } else if let clips = snapshot.clips {
+            unwrittenClips = clips
+        }
+        guard var main = lastMain else { return }
+        main.clips = []
+        main.usage = []
+        main.knowledge = [:]
+        main.selections = [:]
+        if writeMain(main, to: syncDirectory) {
+            mainHoldsSplitData = false
+        }
     }
 
     private func write(_ snapshot: Snapshot, to directory: URL) {

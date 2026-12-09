@@ -178,6 +178,15 @@ public extension Dictionary where Key == String, Value == WorkflowValue {
         object(key).compactMapValues(\.stringValue)
     }
 
+    func stringList(_ key: String) -> [String] {
+        if let array = self[key]?.arrayValue {
+            return array.compactMap(\.stringValue).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        }
+        let text = self[string: key].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return [] }
+        return text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
     mutating func setObject(_ key: String, _ value: [String: WorkflowValue]) {
         self[key] = .object(value)
     }
@@ -223,6 +232,7 @@ public enum WorkflowObjectKind: String, Codable, CaseIterable, Sendable {
     case keyword
     case scriptFilter
     case listFilter
+    case fileFilter
     case runScript
     case appleScript
     case terminal
@@ -248,6 +258,9 @@ public enum WorkflowObjectKind: String, Codable, CaseIterable, Sendable {
     case automationTask
     case textView
     case userInterface
+    case userInterfaceImage
+    case userInterfaceGrid
+    case userInterfacePDF
     case unknown
 
     public init(rawType: String) {
@@ -256,6 +269,7 @@ public enum WorkflowObjectKind: String, Codable, CaseIterable, Sendable {
         case "alfred.workflow.input.keyword": self = .keyword
         case "alfred.workflow.input.scriptfilter": self = .scriptFilter
         case "alfred.workflow.input.listfilter": self = .listFilter
+        case "alfred.workflow.input.filefilter": self = .fileFilter
         case "alfred.workflow.action.script", "alfred.workflow.output.script": self = .runScript
         case "alfred.workflow.action.applescript": self = .appleScript
         case "alfred.workflow.action.terminalcommand": self = .terminal
@@ -280,7 +294,9 @@ public enum WorkflowObjectKind: String, Codable, CaseIterable, Sendable {
         case "alfred.workflow.trigger.universalaction": self = .universalAction
         case "alfred.workflow.automation.task": self = .automationTask
         case "alfred.workflow.userinterface.text": self = .textView
-        case "alfred.workflow.userinterface.image", "alfred.workflow.userinterface.grid", "alfred.workflow.userinterface.pdf": self = .userInterface
+        case "alfred.workflow.userinterface.image": self = .userInterfaceImage
+        case "alfred.workflow.userinterface.grid": self = .userInterfaceGrid
+        case "alfred.workflow.userinterface.pdf": self = .userInterfacePDF
         default: self = .unknown
         }
     }
@@ -290,6 +306,7 @@ public enum WorkflowObjectKind: String, Codable, CaseIterable, Sendable {
         case .keyword: return "alfred.workflow.input.keyword"
         case .scriptFilter: return "alfred.workflow.input.scriptfilter"
         case .listFilter: return "alfred.workflow.input.listfilter"
+        case .fileFilter: return "alfred.workflow.input.filefilter"
         case .runScript: return "alfred.workflow.action.script"
         case .appleScript: return "alfred.workflow.action.applescript"
         case .terminal: return "alfred.workflow.action.terminalcommand"
@@ -314,7 +331,9 @@ public enum WorkflowObjectKind: String, Codable, CaseIterable, Sendable {
         case .universalAction: return "alfred.workflow.trigger.universalaction"
         case .automationTask: return "alfred.workflow.automation.task"
         case .textView: return "alfred.workflow.userinterface.text"
-        case .userInterface: return "alfred.workflow.userinterface.image"
+        case .userInterface, .userInterfaceImage: return "alfred.workflow.userinterface.image"
+        case .userInterfaceGrid: return "alfred.workflow.userinterface.grid"
+        case .userInterfacePDF: return "alfred.workflow.userinterface.pdf"
         case .unknown: return ""
         }
     }
@@ -324,6 +343,7 @@ public enum WorkflowObjectKind: String, Codable, CaseIterable, Sendable {
         case .keyword: return "Keyword"
         case .scriptFilter: return "Script Filter"
         case .listFilter: return "List Filter"
+        case .fileFilter: return "File Filter"
         case .runScript: return "Run Script"
         case .appleScript: return "AppleScript"
         case .terminal: return "Terminal Command"
@@ -348,7 +368,7 @@ public enum WorkflowObjectKind: String, Codable, CaseIterable, Sendable {
         case .universalAction: return "Universal Action"
         case .automationTask: return "Automation Task"
         case .textView: return "Text View"
-        case .userInterface: return "UI Object"
+        case .userInterface, .userInterfaceImage, .userInterfaceGrid, .userInterfacePDF: return "UI Object"
         case .unknown: return "Object"
         }
     }
@@ -358,6 +378,7 @@ public enum WorkflowObjectKind: String, Codable, CaseIterable, Sendable {
         case .keyword: return "keyboard"
         case .scriptFilter: return "line.3.horizontal.decrease.circle"
         case .listFilter: return "list.bullet.rectangle"
+        case .fileFilter: return "doc.text.magnifyingglass"
         case .runScript: return "terminal"
         case .appleScript: return "applescript"
         case .terminal: return "terminal.fill"
@@ -382,14 +403,14 @@ public enum WorkflowObjectKind: String, Codable, CaseIterable, Sendable {
         case .universalAction: return "text.cursor"
         case .automationTask: return "gearshape.2"
         case .textView: return "text.alignleft"
-        case .userInterface: return "rectangle.on.rectangle"
+        case .userInterface, .userInterfaceImage, .userInterfaceGrid, .userInterfacePDF: return "rectangle.on.rectangle"
         case .unknown: return "questionmark.square.dashed"
         }
     }
 
     public var isSearchInput: Bool {
         switch self {
-        case .keyword, .scriptFilter, .listFilter: return true
+        case .keyword, .scriptFilter, .listFilter, .fileFilter: return true
         default: return false
         }
     }
@@ -538,6 +559,233 @@ public struct WorkflowObject: Codable, Equatable, Sendable, Identifiable {
     public var subtext: String {
         get { config[string: "subtext"] }
         set { config["subtext"] = .string(newValue) }
+    }
+
+    public var fileFilterSpec: FileFilterSpec? {
+        guard kind == .fileFilter else { return nil }
+        return FileFilterSpec(object: self, query: "")
+    }
+
+    public var hotkeyConfig: WorkflowHotkeyConfig? {
+        guard kind == .hotkey else { return nil }
+        return WorkflowHotkeyConfig(config: config)
+    }
+
+    public var universalActionConfig: WorkflowUniversalActionConfig? {
+        guard kind == .universalAction else { return nil }
+        return WorkflowUniversalActionConfig(config: config)
+    }
+}
+
+public struct FileFilterSpec: Sendable, Equatable {
+    public var keyword: String
+    public var title: String
+    public var subtext: String
+    public var withSpace: Bool
+    public var types: [String]
+    public var scopes: [String]
+    public var fields: [String: String]
+    public var anchorFields: Bool
+    public var includeSystem: Bool
+    public var query: String
+
+    public init(
+        keyword: String = "",
+        title: String = "",
+        subtext: String = "",
+        withSpace: Bool = true,
+        types: [String] = [],
+        scopes: [String] = [],
+        fields: [String: String] = [:],
+        anchorFields: Bool = false,
+        includeSystem: Bool = false,
+        query: String = ""
+    ) {
+        self.keyword = keyword
+        self.title = title
+        self.subtext = subtext
+        self.withSpace = withSpace
+        self.types = types
+        self.scopes = scopes
+        self.fields = fields
+        self.anchorFields = anchorFields
+        self.includeSystem = includeSystem
+        self.query = query
+    }
+
+    public init(object: WorkflowObject, query: String) {
+        let config = object.config
+        keyword = config[string: "keyword"]
+        title = config[string: "title"]
+        subtext = config[string: "subtext"]
+        withSpace = config["withspace"]?.boolValue ?? true
+        types = config.stringList("types")
+        scopes = config.stringList("scopes")
+        fields = config.strings("fields")
+        anchorFields = config["anchorfields"]?.boolValue ?? false
+        includeSystem = config["includesystem"]?.boolValue ?? false
+        self.query = query
+    }
+}
+
+public enum WorkflowHotkeyActionMode: String, Codable, Sendable, Equatable {
+    case passThrough
+    case showInLauncher
+}
+
+public enum WorkflowHotkeyArgumentMode: String, Codable, Sendable, Equatable {
+    case none
+    case selection
+    case finderSelection
+    case clipboard
+    case findPasteboard
+    case fixedText
+}
+
+public struct WorkflowHotkeyConfig: Sendable, Equatable {
+    public var keyCode: Int
+    public var carbonModifiers: Int
+    public var cocoaModifiers: UInt
+    public var action: WorkflowHotkeyActionMode
+    public var argument: WorkflowHotkeyArgumentMode
+    public var fixedText: String
+    public var relatedApps: [String]
+    public var relatedAppsMode: Int
+
+    public init(
+        keyCode: Int,
+        carbonModifiers: Int,
+        cocoaModifiers: UInt,
+        action: WorkflowHotkeyActionMode,
+        argument: WorkflowHotkeyArgumentMode,
+        fixedText: String,
+        relatedApps: [String],
+        relatedAppsMode: Int
+    ) {
+        self.keyCode = keyCode
+        self.carbonModifiers = carbonModifiers
+        self.cocoaModifiers = cocoaModifiers
+        self.action = action
+        self.argument = argument
+        self.fixedText = fixedText
+        self.relatedApps = relatedApps
+        self.relatedAppsMode = relatedAppsMode
+    }
+
+    public init(config: [String: WorkflowValue]) {
+        keyCode = config[integer: "hotkey"]
+        let stored = config["hotmod"]?.intValue ?? config[integer: "modifiers"]
+        if WorkflowHotkeyModifiers.looksLikeCocoa(stored) {
+            cocoaModifiers = UInt(stored)
+            carbonModifiers = WorkflowHotkeyModifiers.carbon(fromCocoa: cocoaModifiers)
+        } else {
+            carbonModifiers = stored
+            cocoaModifiers = WorkflowHotkeyModifiers.cocoa(fromCarbon: stored)
+        }
+        action = (config[integer: "action"] == 1) ? .showInLauncher : .passThrough
+        switch config[integer: "argument"] {
+        case 1: argument = .selection
+        case 2: argument = .finderSelection
+        case 3: argument = .clipboard
+        case 4: argument = .findPasteboard
+        case 5: argument = .fixedText
+        default: argument = .none
+        }
+        let configured = config[string: "argumenttext"]
+        fixedText = configured.isEmpty ? config[string: "text"] : configured
+        relatedAppsMode = config[integer: "relatedAppsMode"]
+        relatedApps = Self.relatedAppIDs(config)
+    }
+
+    private static func relatedAppIDs(_ config: [String: WorkflowValue]) -> [String] {
+        let values = config["relatedApps"]?.arrayValue ?? []
+        return values.compactMap { value in
+            if let text = value.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty { return text }
+            guard let object = value.objectValue else { return nil }
+            let bundleID = object[string: "bundleid"].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !bundleID.isEmpty { return bundleID }
+            let path = object[string: "path"].trimmingCharacters(in: .whitespacesAndNewlines)
+            return path.isEmpty ? nil : path
+        }
+    }
+}
+
+public enum WorkflowHotkeyModifiers {
+    public static let carbonCommand = 256
+    public static let carbonShift = 512
+    public static let carbonOption = 2048
+    public static let carbonControl = 4096
+
+    public static func looksLikeCocoa(_ value: Int) -> Bool {
+        let cocoa = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20)
+        return value & cocoa != 0
+    }
+
+    public static func cocoa(fromCarbon carbon: Int) -> UInt {
+        var result: UInt = 0
+        if carbon & carbonCommand != 0 { result |= UInt(1 << 20) }
+        if carbon & carbonOption != 0 { result |= UInt(1 << 19) }
+        if carbon & carbonControl != 0 { result |= UInt(1 << 18) }
+        if carbon & carbonShift != 0 { result |= UInt(1 << 17) }
+        return result
+    }
+
+    public static func carbon(fromCocoa cocoa: UInt) -> Int {
+        var result = 0
+        if cocoa & UInt(1 << 20) != 0 { result |= carbonCommand }
+        if cocoa & UInt(1 << 19) != 0 { result |= carbonOption }
+        if cocoa & UInt(1 << 18) != 0 { result |= carbonControl }
+        if cocoa & UInt(1 << 17) != 0 { result |= carbonShift }
+        return result
+    }
+}
+
+public enum WorkflowUniversalSelection: String, Codable, Sendable, Equatable {
+    case single
+    case multi
+    case both
+}
+
+public struct WorkflowUniversalActionConfig: Sendable, Equatable {
+    public var name: String
+    public var acceptsText: Bool
+    public var acceptsURLs: Bool
+    public var acceptsFiles: Bool
+    public var acceptsMulti: WorkflowUniversalSelection
+    public var showInUniversalActions: Bool
+
+    public init(
+        name: String,
+        acceptsText: Bool,
+        acceptsURLs: Bool,
+        acceptsFiles: Bool,
+        acceptsMulti: WorkflowUniversalSelection,
+        showInUniversalActions: Bool
+    ) {
+        self.name = name
+        self.acceptsText = acceptsText
+        self.acceptsURLs = acceptsURLs
+        self.acceptsFiles = acceptsFiles
+        self.acceptsMulti = acceptsMulti
+        self.showInUniversalActions = showInUniversalActions
+    }
+
+    public init(config: [String: WorkflowValue]) {
+        let configuredName = config[string: "name"]
+        name = configuredName.isEmpty ? config[string: "title"] : configuredName
+        acceptsText = config["acceptstext"]?.boolValue ?? config["text"]?.boolValue ?? false
+        acceptsURLs = config["acceptsurls"]?.boolValue ?? config["url"]?.boolValue ?? false
+        acceptsFiles = config["acceptsfiles"]?.boolValue ?? config["file"]?.boolValue ?? false
+        switch config["acceptsmulti"]?.intValue ?? config[integer: "argument"] {
+        case 2: acceptsMulti = .multi
+        case 1: acceptsMulti = .both
+        default: acceptsMulti = .single
+        }
+        if let shown = config["showinuniversalactions"]?.boolValue ?? config["showInUniversalActions"]?.boolValue {
+            showInUniversalActions = shown
+        } else {
+            showInUniversalActions = true
+        }
     }
 }
 
@@ -782,7 +1030,23 @@ public struct Workflow: Codable, Equatable, Sendable, Identifiable {
     }
 
     public var hotkeyObject: WorkflowObject? {
-        objects.first { $0.kind == .hotkey }
+        enabledHotkeyObjects().first
+    }
+
+    /// Every Hotkey object on an enabled workflow. When the graph has none, a single
+    /// object is synthesized from the legacy `workflow.hotkey` shortcut.
+    public func enabledHotkeyObjects() -> [WorkflowObject] {
+        guard enabled else { return [] }
+        let found = objects.filter { $0.kind == .hotkey }
+        if !found.isEmpty { return found }
+        guard let hotkey else { return [] }
+        return [WorkflowObject(kind: .hotkey, config: [
+            "hotkey": .integer(Int(hotkey.keyCode)),
+            "hotmod": .integer(Int(hotkey.modifiers)),
+            "action": .integer(0),
+            "argument": .integer(0),
+            "relatedAppsMode": .integer(0),
+        ])]
     }
 
     public func object(id: UUID) -> WorkflowObject? {

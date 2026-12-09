@@ -14,9 +14,9 @@ enum JfredStore {
 
     /// Jfred's workflow library: only workflows explicitly imported into the
     /// app. Alfred's own library is not loaded until the user asks for it.
-    static func workflows() -> [Workflow] {
-        migrateImportedWorkflowsIfNeeded()
-        let primary = loadWorkflows(from: currentImportedWorkflowsURL())
+    static func workflows(syncFolder: String = SupportPaths.configuredSyncFolder()) -> [Workflow] {
+        migrateImportedWorkflowsIfNeeded(syncFolder: syncFolder)
+        let primary = loadWorkflows(from: currentImportedWorkflowsURL(syncFolder: syncFolder))
         let fallback = loadWorkflows(from: legacyImportedWorkflowsURL())
         var seen = Set(primary.map(\.bundleID).filter { !$0.isEmpty })
         var loaded = primary
@@ -60,7 +60,7 @@ enum JfredStore {
             existing: model.workflows,
             imported: imported,
             force: force,
-            relocatedRoot: relocatedRootPath
+            relocatedRoot: { relocatedRootPath($0) }
         )
         if model.selectedWorkflow == nil { model.selectedWorkflow = model.workflows.first?.id }
         model.workflowEdited()
@@ -155,10 +155,11 @@ enum JfredStore {
         try? FileManager.default.moveItem(at: url, to: destination)
     }
 
-    /// Current library: alongside `state.json` under Application Support/JfredLocal.
-    static func importedWorkflowsURL() -> URL {
-        migrateImportedWorkflowsIfNeeded()
-        return currentImportedWorkflowsURL()
+    /// Current library: `syncDirectory/ImportedWorkflows`.
+    static func importedWorkflowsURL(syncFolder: String? = nil) -> URL {
+        let folder = syncFolder ?? SupportPaths.configuredSyncFolder()
+        migrateImportedWorkflowsIfNeeded(syncFolder: folder)
+        return currentImportedWorkflowsURL(syncFolder: folder)
     }
 
     /// Pre-migration location. Kept readable as a fallback; never deleted.
@@ -167,21 +168,38 @@ enum JfredStore {
             .appendingPathComponent("Jfred/ImportedWorkflows", isDirectory: true)
     }
 
-    private static func currentImportedWorkflowsURL() -> URL {
-        SupportPaths.directory(syncFolder: "").appendingPathComponent("ImportedWorkflows", isDirectory: true)
+    /// Workflows stored beside the local database before a sync folder was set.
+    static func localImportedWorkflowsURL() -> URL {
+        SupportPaths.localDirectory().appendingPathComponent("ImportedWorkflows", isDirectory: true)
     }
 
-    /// Copies `Application Support/Jfred/ImportedWorkflows` into JfredLocal when
-    /// the new folder has no bundles yet. The old folder is left in place.
-    static func migrateImportedWorkflowsIfNeeded() {
-        let source = legacyImportedWorkflowsURL()
-        let destination = currentImportedWorkflowsURL()
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: source.path) else { return }
-        let destinationBundles = ((try? fm.contentsOfDirectory(at: destination, includingPropertiesForKeys: nil)) ?? []).contains {
-            fm.fileExists(atPath: $0.appendingPathComponent("info.plist").path)
+    private static func currentImportedWorkflowsURL(syncFolder: String) -> URL {
+        SupportPaths.syncDirectory(syncFolder: syncFolder).appendingPathComponent("ImportedWorkflows", isDirectory: true)
+    }
+
+    /// Copies legacy workflow bundles into the sync library without overwriting.
+    /// `Application Support/Jfred/ImportedWorkflows` is copied only while the
+    /// destination has no bundles. A configured sync folder also receives any
+    /// bundles that still live in `localDirectory/ImportedWorkflows`.
+    static func migrateImportedWorkflowsIfNeeded(syncFolder: String? = nil) {
+        let folder = syncFolder ?? SupportPaths.configuredSyncFolder()
+        let destination = currentImportedWorkflowsURL(syncFolder: folder)
+        copyWorkflowEntries(from: legacyImportedWorkflowsURL(), to: destination, onlyWhenDestinationEmpty: true)
+        if !folder.isEmpty {
+            copyWorkflowEntries(from: localImportedWorkflowsURL(), to: destination, onlyWhenDestinationEmpty: false)
         }
-        if destinationBundles { return }
+    }
+
+    private static func copyWorkflowEntries(from source: URL, to destination: URL, onlyWhenDestinationEmpty: Bool) {
+        let fm = FileManager.default
+        guard source.standardizedFileURL != destination.standardizedFileURL else { return }
+        guard fm.fileExists(atPath: source.path) else { return }
+        if onlyWhenDestinationEmpty {
+            let destinationBundles = ((try? fm.contentsOfDirectory(at: destination, includingPropertiesForKeys: nil)) ?? []).contains {
+                fm.fileExists(atPath: $0.appendingPathComponent("info.plist").path)
+            }
+            if destinationBundles { return }
+        }
         do {
             try fm.createDirectory(at: destination, withIntermediateDirectories: true)
         } catch {
@@ -195,21 +213,21 @@ enum JfredStore {
         }
     }
 
-    /// If `path` lived under the legacy folder and a copy exists in JfredLocal, return the new path.
-    static func relocatedRootPath(_ path: String) -> String? {
-        let source = legacyImportedWorkflowsURL().standardizedFileURL.path
-        let destination = currentImportedWorkflowsURL().standardizedFileURL.path
+    /// If `path` lived under a legacy folder and a copy exists in the sync library, return the new path.
+    static func relocatedRootPath(_ path: String, syncFolder: String = SupportPaths.configuredSyncFolder()) -> String? {
+        let destination = currentImportedWorkflowsURL(syncFolder: syncFolder).standardizedFileURL.path
         let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
-        guard standardized == source || standardized.hasPrefix(source + "/") else { return nil }
+        let sources = [legacyImportedWorkflowsURL(), localImportedWorkflowsURL()].map { $0.standardizedFileURL.path }
+        guard let source = sources.first(where: { standardized == $0 || standardized.hasPrefix($0 + "/") }) else { return nil }
         let updated = destination + standardized.dropFirst(source.count)
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: updated, isDirectory: &isDirectory) else { return nil }
         return updated
     }
 
-    static func isManagedImport(_ url: URL) -> Bool {
+    static func isManagedImport(_ url: URL, syncFolder: String = SupportPaths.configuredSyncFolder()) -> Bool {
         let path = url.standardizedFileURL.path
-        let roots = [currentImportedWorkflowsURL(), legacyImportedWorkflowsURL()].map { $0.standardizedFileURL.path }
+        let roots = [currentImportedWorkflowsURL(syncFolder: syncFolder), legacyImportedWorkflowsURL(), localImportedWorkflowsURL()].map { $0.standardizedFileURL.path }
         return roots.contains { path == $0 || path.hasPrefix($0 + "/") }
     }
 
@@ -220,7 +238,7 @@ enum JfredStore {
         if let root = workflow.rootPath, !root.isEmpty {
             candidates.append(URL(fileURLWithPath: root, isDirectory: true))
         }
-        for root in [currentImportedWorkflowsURL(), legacyImportedWorkflowsURL()] {
+        for root in [currentImportedWorkflowsURL(syncFolder: SupportPaths.configuredSyncFolder()), legacyImportedWorkflowsURL(), localImportedWorkflowsURL()] {
             let entries = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
             for entry in entries {
                 let info = plist(at: entry.appendingPathComponent("info.plist"))

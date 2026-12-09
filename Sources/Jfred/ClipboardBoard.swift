@@ -89,7 +89,7 @@ enum ClipboardBoard {
         board.clearContents()
         switch clip.kind {
         case "image":
-            guard let path = clip.imageFile, let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return }
+            guard let path = resolvedImagePath(clip.imageFile), let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return }
             let item = NSPasteboardItem()
             item.setData(data, forType: clip.imageType == "tiff" ? .tiff : .png)
             item.setData(Data(), forType: origin)
@@ -110,9 +110,14 @@ enum ClipboardBoard {
     }
 
     static func sameImage(_ data: Data, as clip: ClipItem?) -> Bool {
-        guard clip?.kind == "image", let path = clip?.imageFile,
+        guard clip?.kind == "image", let path = resolvedImagePath(clip?.imageFile),
               let existing = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return false }
         return existing == data
+    }
+
+    private static func resolvedImagePath(_ stored: String?) -> String? {
+        guard let stored, !stored.isEmpty else { return nil }
+        return SupportPaths.resolvedClipImagePath(stored, syncFolder: SupportPaths.configuredSyncFolder())
     }
 
     static func saveImage(_ data: Data, type: String, directory: URL) -> String? {

@@ -1,6 +1,7 @@
 import JfredCore
 import AppKit
 import ApplicationServices
+import Carbon
 import CoreServices
 import Darwin
 import Foundation
@@ -523,6 +524,9 @@ enum KeyCode {
 }
 
 final class SnippetExpander: @unchecked Sendable {
+    /// Non-zero tag stamped on keystrokes this expander posts, so the tap ignores them.
+    static let syntheticEventTag: Int64 = 0x4A465244
+
     static let shared = SnippetExpander()
     private let lock = NSLock()
     private var enabled = false
@@ -531,20 +535,31 @@ final class SnippetExpander: @unchecked Sendable {
     private var buffer = ""
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
-    private var ignore = 0
-
     private var wordBased = true
     private var playSound = true
     private var restoreClipboard = true
+    private var expandImmediately = false
+    private var ignoreApps: [String] = []
+    private var frontBundle = ""
+    private var frontName = ""
+    private var frontObserver: NSObjectProtocol?
+    private let syntheticSource: CGEventSource? = {
+        let source = CGEventSource(stateID: .hidSystemState)
+        source?.userData = SnippetExpander.syntheticEventTag
+        return source
+    }()
 
-    func update(enabled: Bool, snippets: [Snippet], wordBased: Bool = true, playSound: Bool = true, restoreClipboard: Bool = true) {
+    func update(enabled: Bool, snippets: [Snippet], wordBased: Bool = true, playSound: Bool = true, restoreClipboard: Bool = true, ignoreApps: [String] = [], expandImmediately: Bool = false) {
         lock.lock()
         self.enabled = enabled
         self.wordBased = wordBased
         self.playSound = playSound
         self.restoreClipboard = restoreClipboard
+        self.expandImmediately = expandImmediately
+        self.ignoreApps = ignoreApps
         self.snippets = Dictionary(snippets.filter(\.autoExpand).map { ($0.keyword, $0.text) }, uniquingKeysWith: { first, _ in first })
         lock.unlock()
+        watchFrontmostApp()
         if enabled { install() }
     }
 
@@ -564,6 +579,9 @@ final class SnippetExpander: @unchecked Sendable {
         guard let created = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, _ in
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                 SnippetExpander.shared.reenableTap()
+                return Unmanaged.passUnretained(event)
+            }
+            if event.getIntegerValueField(.eventSourceUserData) == SnippetExpander.syntheticEventTag {
                 return Unmanaged.passUnretained(event)
             }
             SnippetExpander.shared.handle(event)
@@ -609,21 +627,55 @@ final class SnippetExpander: @unchecked Sendable {
 
     /// Runs on the tap thread. Keep it non-blocking: read state under the lock and
     /// hand any expansion to the main queue.
+    private func watchFrontmostApp() {
+        if frontObserver == nil {
+            frontObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                self?.rememberFrontApp(app)
+            }
+        }
+        rememberFrontApp(NSWorkspace.shared.frontmostApplication)
+    }
+
+    private func rememberFrontApp(_ app: NSRunningApplication?) {
+        lock.lock()
+        frontBundle = app?.bundleIdentifier ?? ""
+        frontName = app?.localizedName ?? ""
+        lock.unlock()
+    }
+
+    private func clearBuffer() {
+        lock.lock()
+        buffer = ""
+        lock.unlock()
+    }
+
     private func handle(_ event: CGEvent) {
         lock.lock()
-        if ignore > 0 {
-            ignore -= 1
-            lock.unlock()
-            return
-        }
         let active = enabled && !suspended
         let table = snippets
         let wordBasedMatch = wordBased
+        let immediate = expandImmediately
+        let excluded = ignoreApps
+        let bundle = frontBundle
+        let name = frontName
         lock.unlock()
         guard active else { return }
+        if IsSecureEventInputEnabled() {
+            clearBuffer()
+            return
+        }
+        if SnippetMatching.appExcluded(bundleIdentifier: bundle, localizedName: name, rules: excluded) {
+            clearBuffer()
+            return
+        }
         let flags = event.flags
         if flags.contains(.maskCommand) || flags.contains(.maskControl) || flags.contains(.maskAlternate) {
-            lock.lock(); buffer = ""; lock.unlock()
+            clearBuffer()
             return
         }
         var chars = [UniChar](repeating: 0, count: 4)
@@ -631,7 +683,7 @@ final class SnippetExpander: @unchecked Sendable {
         event.keyboardGetUnicodeString(maxStringLength: 4, actualStringLength: &length, unicodeString: &chars)
         let text = String(utf16CodeUnits: chars, count: length)
         guard text.count == 1, let character = text.first else {
-            lock.lock(); buffer = ""; lock.unlock()
+            clearBuffer()
             return
         }
         lock.lock()
@@ -639,12 +691,10 @@ final class SnippetExpander: @unchecked Sendable {
         if buffer.count > 160 { buffer.removeFirst(buffer.count - 160) }
         let current = buffer
         lock.unlock()
-        guard character == " " || character == "\t" else { return }
-        let stem = String(current.dropLast())
-        guard let (keyword, replacement) = Self.match(stem: stem, table: table, wordBased: wordBasedMatch) else { return }
-        let deletes = keyword.count + 1
+        guard let match = SnippetMatching.expansion(buffer: current, table: table, wordBased: wordBasedMatch, expandImmediately: immediate) else { return }
+        clearBuffer()
         DispatchQueue.main.async {
-            self.expand(replacement, deleting: deletes)
+            self.expand(match.replacement, deleting: match.deletes)
         }
     }
 
@@ -654,15 +704,14 @@ final class SnippetExpander: @unchecked Sendable {
         // Read before the temporary write below replaces the clipboard.
         let expansion = expandSnippet(replacement, clipboard: TemporaryClipboard.userText())
         lock.lock()
-        ignore = 0
         buffer = ""
         let restore = restoreClipboard
         let sound = playSound
         lock.unlock()
-        postIgnoringTap(KeyCode.delete, count: deletes)
+        postSynthetic(KeyCode.delete, count: deletes)
         let pending = TemporaryClipboard.write(expansion.text, restoring: restore)
-        postIgnoringTap(KeyCode.v, flags: .maskCommand)
-        postIgnoringTap(KeyCode.leftArrow, count: expansion.cursorOffset)
+        postSynthetic(KeyCode.v, flags: .maskCommand)
+        postSynthetic(KeyCode.leftArrow, count: expansion.cursorOffset)
         if let pending {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                 TemporaryClipboard.restore(pending)
@@ -674,49 +723,80 @@ final class SnippetExpander: @unchecked Sendable {
 
     /// Post synthetic key presses the tap must not read as typing: the deletes
     /// and ⌘V of an expansion, and the Left Arrows that place a `{cursor}`.
-    /// The count is only kept while the tap exists to consume it.
-    func postIgnoringTap(_ keyCode: CGKeyCode, flags: CGEventFlags = [], count: Int = 1) {
+    /// Each event carries `syntheticEventTag` so the tap callback skips it.
+    func postSynthetic(_ keyCode: CGKeyCode, flags: CGEventFlags = [], count: Int = 1) {
         guard count > 0 else { return }
-        lock.lock()
-        let counted = tap != nil
-        if counted { ignore += count }
-        lock.unlock()
-        var failed = 0
-        for _ in 0..<count where !postKey(keyCode, flags: flags) { failed += 1 }
-        guard counted, failed > 0 else { return }
-        lock.lock()
-        ignore = max(0, ignore - failed)
-        lock.unlock()
-    }
-
-    private static func match(stem: String, table: [String: String], wordBased: Bool) -> (String, String)? {
-        for key in table.keys.sorted(by: { $0.count > $1.count }) where key.count >= 2 {
-            guard let value = table[key] else { continue }
-            if stem == key { return (key, value) }
-            if stem.hasSuffix(key) {
-                if !wordBased { return (key, value) }
-                let prefix = stem.dropLast(key.count)
-                if prefix.last?.isWhitespace == true { return (key, value) }
-            }
+        for _ in 0..<count {
+            guard let down = CGEvent(keyboardEventSource: syntheticSource, virtualKey: keyCode, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: syntheticSource, virtualKey: keyCode, keyDown: false) else { continue }
+            down.flags = flags
+            up.flags = flags
+            down.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
+            up.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
+            syntheticSource?.userData = Self.syntheticEventTag
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
         }
-        return nil
     }
 }
 
 enum SupportPaths {
+    /// Local hint so launch can open the sync folder before `state.json` is read.
+    private static let syncFolderDefaultsKey = "dev.jim.jfred.syncFolder"
+
+    static func configuredSyncFolder() -> String {
+        UserDefaults.standard.string(forKey: syncFolderDefaultsKey) ?? ""
+    }
+
+    static func storeSyncFolder(_ path: String) {
+        UserDefaults.standard.set(path, forKey: syncFolderDefaultsKey)
+    }
+
+    /// Always `~/Library/Application Support/JfredLocal`, mode 0700.
+    static func localDirectory() -> URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let url = appSupport.appendingPathComponent("JfredLocal", isDirectory: true)
+        adoptPreviousState(into: url)
+        secureDirectory(url)
+        return url
+    }
+
+    /// `syncFolder/JfredLocal` when configured, otherwise `localDirectory()`.
+    static func syncDirectory(syncFolder: String) -> URL {
+        guard !syncFolder.isEmpty else { return localDirectory() }
+        let base = URL(fileURLWithPath: (syncFolder as NSString).expandingTildeInPath, isDirectory: true)
+        let url = base.appendingPathComponent("JfredLocal", isDirectory: true)
+        secureDirectory(url)
+        return url
+    }
+
     static func directory(syncFolder: String) -> URL {
-        let url: URL
-        if !syncFolder.isEmpty {
-            let base = URL(fileURLWithPath: (syncFolder as NSString).expandingTildeInPath, isDirectory: true)
-            url = base.appendingPathComponent("JfredLocal", isDirectory: true)
-        } else {
-            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            url = appSupport.appendingPathComponent("JfredLocal", isDirectory: true)
-            adoptPreviousState(into: url)
-        }
+        syncDirectory(syncFolder: syncFolder)
+    }
+
+    /// Clipboard images stay on this Mac, never in the sync folder.
+    static func clipImagesDirectory() -> URL {
+        let url = localDirectory().appendingPathComponent("ClipImages", isDirectory: true)
+        secureDirectory(url)
+        return url
+    }
+
+    /// Prefer the local ClipImages file. Fall back to a pre-migration copy under the sync folder.
+    static func resolvedClipImagePath(_ stored: String, syncFolder: String) -> String {
+        let name = (stored as NSString).lastPathComponent
+        let local = clipImagesDirectory().appendingPathComponent(name).path
+        if FileManager.default.fileExists(atPath: local) { return local }
+        if FileManager.default.fileExists(atPath: stored) { return stored }
+        let legacy = syncDirectory(syncFolder: syncFolder)
+            .appendingPathComponent("ClipImages", isDirectory: true)
+            .appendingPathComponent(name).path
+        if FileManager.default.fileExists(atPath: legacy) { return legacy }
+        return local
+    }
+
+    private static func secureDirectory(_ url: URL) {
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
-        return url
     }
 
     private static func adoptPreviousState(into directory: URL) {

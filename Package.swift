@@ -12,6 +12,9 @@ let package = Package(
             name: "JfredCore",
             swiftSettings: [
                 .unsafeFlags(["-warnings-as-errors"])
+            ],
+            linkerSettings: [
+                .linkedLibrary("sqlite3")
             ]
         ),
         .executableTarget(

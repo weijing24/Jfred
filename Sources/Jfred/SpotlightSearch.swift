@@ -40,6 +40,133 @@ final class SpotlightSearch: @unchecked Sendable {
     /// Stops the running query and drops waiting ones.
     func cancel() {
         _ = supersede()
+        _ = supersedeFileFilter()
+    }
+
+    /// Spotlight lookup for an Alfred File Filter. A newer call cancels the one
+    /// in flight and that call returns nil. Results are capped and the query is
+    /// stopped if it runs longer than `timeout`.
+    func searchFileFilter(_ spec: FileFilterSpec, limit: Int = 40, timeout: TimeInterval = 0.8) async -> [URL]? {
+        let mine = supersedeFileFilter()
+        return await withCheckedContinuation { continuation in
+            fileFilterQueue.async {
+                continuation.resume(returning: self.runFileFilter(spec, limit: limit, timeout: timeout, ticket: mine))
+            }
+        }
+    }
+
+    /// Blocking File Filter lookup for workflow-graph execution. Independent of
+    /// the interactive ticket so a keystroke cannot drop an in-graph search.
+    func fileFilterURLs(_ spec: FileFilterSpec, limit: Int = 40, timeout: TimeInterval = 1.0) -> [URL] {
+        fileFilterQueue.sync {
+            self.executeFileFilter(spec, limit: limit, timeout: timeout)
+        }
+    }
+
+    private let fileFilterQueue = DispatchQueue(label: "dev.jim.jfred.spotlight.filefilter", qos: .userInitiated)
+    private var fileFilterTicket = 0
+    private var fileFilterRunning: MDQuery?
+
+    private func supersedeFileFilter() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        fileFilterTicket += 1
+        if let fileFilterRunning { MDQueryStop(fileFilterRunning) }
+        return fileFilterTicket
+    }
+
+    private func fileFilterIsCurrent(_ mine: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return mine == fileFilterTicket
+    }
+
+    private func runFileFilter(_ spec: FileFilterSpec, limit: Int, timeout: TimeInterval, ticket mine: Int) -> [URL]? {
+        guard fileFilterIsCurrent(mine) else { return nil }
+        let urls = executeFileFilter(spec, limit: limit, timeout: timeout)
+        return fileFilterIsCurrent(mine) ? urls : nil
+    }
+
+    private func executeFileFilter(_ spec: FileFilterSpec, limit: Int, timeout: TimeInterval) -> [URL] {
+        let predicate = Self.fileFilterPredicate(spec)
+        let roots = Self.fileFilterScopes(spec)
+        guard !roots.isEmpty else { return [] }
+        guard let query = MDQueryCreate(kCFAllocatorDefault, predicate as CFString, nil, nil) else { return [] }
+        MDQuerySetSearchScope(query, roots as CFArray, 0)
+        MDQuerySetMaxCount(query, limit)
+        lock.lock()
+        fileFilterRunning = query
+        lock.unlock()
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+        timer.schedule(deadline: .now() + timeout)
+        timer.setEventHandler { MDQueryStop(query) }
+        timer.resume()
+        _ = MDQueryExecute(query, CFOptionFlags(kMDQuerySynchronous.rawValue))
+        timer.cancel()
+        lock.lock()
+        fileFilterRunning = nil
+        lock.unlock()
+        defer { MDQueryStop(query) }
+        let count = min(MDQueryGetResultCount(query), limit)
+        var urls: [URL] = []
+        urls.reserveCapacity(count)
+        for index in 0..<count {
+            guard let path = Self.path(query, index) else { continue }
+            if !spec.includeSystem, Self.isSystemPath(path) { continue }
+            urls.append(URL(fileURLWithPath: path))
+            if urls.count >= limit { break }
+        }
+        return urls
+    }
+
+    static func fileFilterPredicate(_ spec: FileFilterSpec) -> String {
+        var clauses: [String] = []
+        if !spec.types.isEmpty {
+            let types = spec.types
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .map { "kMDItemContentTypeTree == \"\(SpotlightPredicate.escape($0))\"cd" }
+            if !types.isEmpty {
+                clauses.append("(" + types.joined(separator: " || ") + ")")
+            }
+        }
+        let query = spec.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !query.isEmpty {
+            let term = SpotlightPredicate.escape(query)
+            clauses.append("(kMDItemDisplayName == \"\(term)*\"cdw || kMDItemFSName == \"\(term)*\"cdw)")
+        }
+        for (field, raw) in spec.fields {
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else { continue }
+            let attribute = fileFilterAttribute(field)
+            let escaped = SpotlightPredicate.escape(value)
+            let pattern = spec.anchorFields ? "\(escaped)*" : "*\(escaped)*"
+            clauses.append("\(attribute) == \"\(pattern)\"cd")
+        }
+        if clauses.isEmpty {
+            return "kMDItemFSName == \"*\"cd"
+        }
+        return clauses.joined(separator: " && ")
+    }
+
+    private static func fileFilterAttribute(_ field: String) -> String {
+        let trimmed = field.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("kMD") { return trimmed }
+        return "kMDItem\(trimmed)"
+    }
+
+    private static func fileFilterScopes(_ spec: FileFilterSpec) -> [String] {
+        let configured = spec.scopes.map { ($0 as NSString).expandingTildeInPath }.filter { $0.hasPrefix("/") }
+        if !configured.isEmpty { return configured }
+        if spec.includeSystem { return ["/"] }
+        let home = NSHomeDirectory()
+        return [home, "/Applications", "/System/Applications"]
+    }
+
+    private static func isSystemPath(_ path: String) -> Bool {
+        let prefixes = ["/System/", "/usr/", "/bin/", "/sbin/", "/Library/", "/private/"]
+        if prefixes.contains(where: { path.hasPrefix($0) }) { return true }
+        return path == "/System" || path == "/usr" || path == "/bin" || path == "/sbin" || path == "/Library"
     }
 
     private func supersede() -> Int {

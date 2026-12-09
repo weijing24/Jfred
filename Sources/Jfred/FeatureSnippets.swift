@@ -107,7 +107,14 @@ extension FeaturesPane {
                 .toggleStyle(.checkbox)
             Toggle("Restore clipboard after expanding", isOn: model.bindPref(\.snippetExpandRestoreClipboard))
                 .toggleStyle(.checkbox)
-            Text("Expansion replaces the typed keyword with the snippet. With clipboard restore disabled, the expanded snippet stays on the clipboard.")
+            Toggle("Expand immediately without trailing space", isOn: model.bindPref(\.snippetExpandImmediately))
+                .toggleStyle(.checkbox)
+            Text("Expansion replaces the typed keyword with the snippet. With clipboard restore disabled, the expanded snippet stays on the clipboard. Immediate expansion deletes only the keyword.")
+                .font(.system(size: 11))
+                .foregroundStyle(JfredColor.sub)
+                .fixedSize(horizontal: false, vertical: true)
+            stringListEditor(title: "Excluded Apps:", hint: "com.example.app", keyPath: \.snippetIgnoreApps)
+            Text("Match the bundle identifier or the application name. Snippets do not expand while one of these apps is frontmost.")
                 .font(.system(size: 11))
                 .foregroundStyle(JfredColor.sub)
                 .fixedSize(horizontal: false, vertical: true)
@@ -118,7 +125,7 @@ extension FeaturesPane {
             }
         }
         .padding(20)
-        .frame(width: 440)
+        .frame(width: 680)
     }
 
     var snippetCollections: [String] {

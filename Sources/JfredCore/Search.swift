@@ -670,7 +670,11 @@ public enum Search {
                 ))
             }
         }
-        let filtered = context.clips.filter { clipQuery.isEmpty || fold($0.text).contains(fold(clipQuery)) }
+        let filtered = context.clips.filter { clip in
+            guard !clipQuery.isEmpty else { return true }
+            let needle = fold(clipQuery)
+            return fold(clip.text).contains(needle) || fold(clip.ocrText).contains(needle)
+        }
         var clips: [SearchResult] = []
         for clip in filtered {
             let kind = clip.kind ?? "text"
@@ -680,7 +684,9 @@ public enum Search {
             switch kind {
             case "image":
                 title = ClipboardPreview.imageListTitle(path: clip.imageFile)
-                if !clip.text.isEmpty, clip.text != "Image" {
+                if !clip.ocrText.isEmpty {
+                    subtitle = ClipboardText.row(text: clip.ocrText, fallback: "Clipboard image").title
+                } else if !clip.text.isEmpty, clip.text != "Image" {
                     subtitle = ClipboardText.row(text: clip.text, fallback: "Clipboard image").title
                 } else {
                     subtitle = "Clipboard image"

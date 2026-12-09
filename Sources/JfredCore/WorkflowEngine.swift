@@ -98,13 +98,25 @@ public struct WorkflowItemMod: Codable, Equatable, Sendable {
     public var subtitle: String?
     public var variables: [String: String]?
     public var iconPath: String?
+    public var copyText: String?
+    public var largeTypeText: String?
 
-    public init(valid: Bool? = nil, arguments: [String]? = nil, subtitle: String? = nil, variables: [String: String]? = nil, iconPath: String? = nil) {
+    public init(
+        valid: Bool? = nil,
+        arguments: [String]? = nil,
+        subtitle: String? = nil,
+        variables: [String: String]? = nil,
+        iconPath: String? = nil,
+        copyText: String? = nil,
+        largeTypeText: String? = nil
+    ) {
         self.valid = valid
         self.arguments = arguments
         self.subtitle = subtitle
         self.variables = variables
         self.iconPath = iconPath
+        self.copyText = copyText
+        self.largeTypeText = largeTypeText
     }
 }
 
@@ -122,6 +134,10 @@ public struct WorkflowItem: Codable, Equatable, Sendable {
     public var quickLookURL: String
     public var variables: [String: String]
     public var mods: [String: WorkflowItemMod]
+    public var copyText: String?
+    public var largeTypeText: String?
+    public var closeVitor: Bool?
+    public var skipKnowledge: Bool?
 
     public init(
         uid: String = "",
@@ -136,7 +152,11 @@ public struct WorkflowItem: Codable, Equatable, Sendable {
         type: String = "default",
         quickLookURL: String = "",
         variables: [String: String] = [:],
-        mods: [String: WorkflowItemMod] = [:]
+        mods: [String: WorkflowItemMod] = [:],
+        copyText: String? = nil,
+        largeTypeText: String? = nil,
+        closeVitor: Bool? = nil,
+        skipKnowledge: Bool? = nil
     ) {
         self.uid = uid
         self.title = title
@@ -151,19 +171,49 @@ public struct WorkflowItem: Codable, Equatable, Sendable {
         self.quickLookURL = quickLookURL
         self.variables = variables
         self.mods = mods
+        self.copyText = copyText
+        self.largeTypeText = largeTypeText
+        self.closeVitor = closeVitor
+        self.skipKnowledge = skipKnowledge
     }
 
     public var argument: String { arguments.first ?? "" }
 
+    public var skipsKnowledge: Bool { skipKnowledge == true }
+
     public func applying(modifier: WorkflowModifier) -> WorkflowItem {
-        guard let key = modifier.itemKey, let mod = mods[key] else { return self }
+        applying(modifiers: modifier)
+    }
+
+    public func applying(modifiers: WorkflowModifier) -> WorkflowItem {
+        guard let mod = mod(for: modifiers) else { return self }
         var copy = self
         if let valid = mod.valid { copy.valid = valid }
         if let arguments = mod.arguments { copy.arguments = arguments }
         if let subtitle = mod.subtitle { copy.subtitle = subtitle }
         if let variables = mod.variables { copy.variables = variables }
         if let iconPath = mod.iconPath { copy.iconPath = iconPath }
+        if let copyText = mod.copyText { copy.copyText = copyText }
+        if let largeTypeText = mod.largeTypeText { copy.largeTypeText = largeTypeText }
         return copy
+    }
+
+    private func mod(for modifiers: WorkflowModifier) -> WorkflowItemMod? {
+        guard let key = modifiers.itemKey else { return nil }
+        if let exact = mods[key] { return exact }
+        let canonical = WorkflowModifier.canonicalKey(key)
+        if let exact = mods[canonical] { return exact }
+        return mods.first { WorkflowModifier.canonicalKey($0.key) == canonical }?.value
+    }
+}
+
+public struct WorkflowScriptFilterCache: Sendable, Equatable {
+    public var seconds: Double
+    public var looseReload: Bool
+
+    public init(seconds: Double, looseReload: Bool = false) {
+        self.seconds = seconds
+        self.looseReload = looseReload
     }
 }
 
@@ -171,11 +221,69 @@ public struct WorkflowScriptFilterResult: Sendable, Equatable {
     public var items: [WorkflowItem]
     public var variables: [String: String]
     public var rerun: Double?
+    public var cache: WorkflowScriptFilterCache?
+    public var skipKnowledge: Bool
+    public var keepLauncherOpen: Bool
 
-    public init(items: [WorkflowItem], variables: [String: String] = [:], rerun: Double? = nil) {
+    public init(
+        items: [WorkflowItem],
+        variables: [String: String] = [:],
+        rerun: Double? = nil,
+        cache: WorkflowScriptFilterCache? = nil,
+        skipKnowledge: Bool = false,
+        keepLauncherOpen: Bool = false
+    ) {
         self.items = items
         self.variables = variables
         self.rerun = rerun
+        self.cache = cache
+        self.skipKnowledge = skipKnowledge
+        self.keepLauncherOpen = keepLauncherOpen
+    }
+}
+
+public struct ScriptFilterCacheEntry: Sendable, Equatable {
+    public var result: WorkflowScriptFilterResult
+    public var storedAt: Date
+    public var seconds: Double
+    public var looseReload: Bool
+
+    public init(result: WorkflowScriptFilterResult, storedAt: Date, seconds: Double, looseReload: Bool) {
+        self.result = result
+        self.storedAt = storedAt
+        self.seconds = seconds
+        self.looseReload = looseReload
+    }
+
+    public func isFresh(at now: Date) -> Bool {
+        now.timeIntervalSince(storedAt) < seconds
+    }
+}
+
+public enum ScriptFilterCacheLookup: Sendable, Equatable {
+    case miss
+    case fresh(WorkflowScriptFilterResult)
+    case stale(WorkflowScriptFilterResult)
+}
+
+public struct ScriptFilterCacheStore: Sendable {
+    private var entries: [String: ScriptFilterCacheEntry] = [:]
+
+    public init() {}
+
+    public mutating func store(key: String, result: WorkflowScriptFilterResult, at date: Date = Date()) {
+        guard let cache = result.cache, cache.seconds > 0 else {
+            entries[key] = nil
+            return
+        }
+        entries[key] = ScriptFilterCacheEntry(result: result, storedAt: date, seconds: cache.seconds, looseReload: cache.looseReload)
+    }
+
+    public func lookup(key: String, now: Date = Date()) -> ScriptFilterCacheLookup {
+        guard let entry = entries[key] else { return .miss }
+        if entry.isFresh(at: now) { return .fresh(entry.result) }
+        if entry.looseReload { return .stale(entry.result) }
+        return .miss
     }
 }
 
@@ -203,11 +311,25 @@ public struct WorkflowModifier: OptionSet, Codable, Equatable, Sendable {
     }
 
     public var itemKey: String? {
-        if rawValue == WorkflowModifier.command.rawValue { return "cmd" }
-        if rawValue == WorkflowModifier.option.rawValue { return "alt" }
-        if rawValue == WorkflowModifier.control.rawValue { return "ctrl" }
-        if rawValue == WorkflowModifier.shift.rawValue { return "shift" }
-        return nil
+        var parts: [String] = []
+        if contains(.option) { parts.append("alt") }
+        if contains(.command) { parts.append("cmd") }
+        if contains(.control) { parts.append("ctrl") }
+        if contains(.shift) { parts.append("shift") }
+        guard !parts.isEmpty else { return nil }
+        return parts.joined(separator: "+")
+    }
+
+    /// Sorts modifier names so `cmd+alt` and `alt+cmd` share one key.
+    public static func canonicalKey(_ key: String) -> String {
+        let aliases = key.lowercased()
+            .replacingOccurrences(of: "command", with: "cmd")
+            .replacingOccurrences(of: "option", with: "alt")
+            .replacingOccurrences(of: "control", with: "ctrl")
+        let names = aliases.split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
+        let order = ["alt", "cmd", "ctrl", "shift"]
+        let present = Set(names)
+        return order.filter { present.contains($0) }.joined(separator: "+")
     }
 }
 
@@ -313,12 +435,23 @@ public struct WorkflowFrame: Sendable, Equatable {
     public var arguments: [String]
     public var variables: [String: String]
     public var modifier: WorkflowModifier
+    public var closeVitor: Bool
+    public var callDepth: Int
 
-    public init(objectID: UUID, arguments: [String], variables: [String: String], modifier: WorkflowModifier) {
+    public init(
+        objectID: UUID,
+        arguments: [String],
+        variables: [String: String],
+        modifier: WorkflowModifier,
+        closeVitor: Bool = false,
+        callDepth: Int = 0
+    ) {
         self.objectID = objectID
         self.arguments = arguments
         self.variables = variables
         self.modifier = modifier
+        self.closeVitor = closeVitor
+        self.callDepth = callDepth
     }
 
     public var query: String { arguments.joined(separator: " ") }
@@ -330,16 +463,66 @@ public struct WorkflowRunState: Sendable {
     public var effects: [WorkflowEffect]
     public var processed: Int
     public var limit: Int
+    /// True when a connection or item sets Alfred's `vitoclose`, which keeps the launcher visible.
+    public var keepLauncherOpen: Bool
+    public var skipKnowledge: Bool
 
-    public init(pending: [WorkflowFrame], logs: [WorkflowLogEntry] = [], effects: [WorkflowEffect] = [], processed: Int = 0, limit: Int = 256) {
+    public init(
+        pending: [WorkflowFrame],
+        logs: [WorkflowLogEntry] = [],
+        effects: [WorkflowEffect] = [],
+        processed: Int = 0,
+        limit: Int = 256,
+        keepLauncherOpen: Bool = false,
+        skipKnowledge: Bool = false
+    ) {
         self.pending = pending
         self.logs = logs
         self.effects = effects
         self.processed = processed
         self.limit = limit
+        self.keepLauncherOpen = keepLauncherOpen
+        self.skipKnowledge = skipKnowledge
     }
 
     public var finished: Bool { pending.isEmpty || processed >= limit }
+}
+
+public enum WorkflowUniversalInputKind: String, Sendable, Equatable {
+    case text
+    case url
+    case file
+}
+
+public struct WorkflowUniversalActionHit: Sendable, Equatable {
+    public var workflow: Workflow
+    public var object: WorkflowObject
+
+    public init(workflow: Workflow, object: WorkflowObject) {
+        self.workflow = workflow
+        self.object = object
+    }
+}
+
+public enum FileFilterQuery {
+    public static func items(spec: FileFilterSpec, urls: [URL]) -> [WorkflowItem] {
+        urls.map { url in
+            WorkflowItem(
+                uid: url.path,
+                title: url.lastPathComponent,
+                subtitle: url.path,
+                arguments: [url.path],
+                match: url.lastPathComponent,
+                iconPath: url.path,
+                iconType: "fileicon",
+                type: "file"
+            )
+        }
+    }
+
+    public static func execute(spec: FileFilterSpec, provider: (FileFilterSpec) -> [URL]) -> [WorkflowItem] {
+        items(spec: spec, urls: provider(spec))
+    }
 }
 
 public struct WorkflowEngine: Sendable {
@@ -347,13 +530,24 @@ public struct WorkflowEngine: Sendable {
     public let runner: any WorkflowScriptRunning
     public let rootURL: URL
     public let environment: [String: String]
+    public var allWorkflows: [Workflow]
+    public var fileFilterProvider: (@Sendable (FileFilterSpec) -> [WorkflowItem])?
+    public static let maxExternalTriggerDepth = 16
 
-    public init(workflow: Workflow, runner: any WorkflowScriptRunning, environment: [String: String] = [:]) {
+    public init(
+        workflow: Workflow,
+        runner: any WorkflowScriptRunning,
+        environment: [String: String] = [:],
+        allWorkflows: [Workflow] = [],
+        fileFilterProvider: (@Sendable (FileFilterSpec) -> [WorkflowItem])? = nil
+    ) {
         self.workflow = workflow
         self.runner = runner
         self.rootURL = workflow.rootPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
         self.environment = environment
+        self.allWorkflows = allWorkflows
+        self.fileFilterProvider = fileFilterProvider
     }
 
     public static func match(in workflows: [Workflow], query: String, disabledBuiltins: Set<String> = []) -> WorkflowMatch? {
@@ -389,40 +583,58 @@ public struct WorkflowEngine: Sendable {
             return listFilterResult(input, query: invocation.argument)
         case .scriptFilter:
             return await scriptFilterResult(input, invocation: invocation)
+        case .fileFilter:
+            return fileFilterResult(input, query: invocation.argument)
         default:
             return nil
         }
     }
 
-    public func initialState(invocation: WorkflowInvocation, item: WorkflowItem? = nil, modifier: WorkflowModifier = .none) -> WorkflowRunState {
+    public func initialState(invocation: WorkflowInvocation, item: WorkflowItem? = nil, modifier: WorkflowModifier = .none, depth: Int = 0) -> WorkflowRunState {
         var variables = invocation.variables
         var arguments = item?.arguments ?? [invocation.argument]
+        var keepOpen = false
+        var skipKnowledge = false
         if let item {
-            let applied = item.applying(modifier: modifier)
+            let applied = item.applying(modifiers: modifier)
             variables.merge(applied.variables) { _, new in new }
             if !applied.arguments.isEmpty { arguments = applied.arguments }
+            keepOpen = applied.closeVitor == true
+            skipKnowledge = applied.skipsKnowledge
             if let input = workflow.object(id: invocation.inputID) {
                 // A selected result starts after the Script Filter object.
-                let outgoing = outgoingFrames(from: input, arguments: arguments, variables: variables, modifier: modifier)
-                return WorkflowRunState(pending: outgoing)
+                let outgoing = outgoingFrames(from: input, arguments: arguments, variables: variables, modifier: modifier, depth: depth)
+                return WorkflowRunState(pending: outgoing, keepLauncherOpen: keepOpen || outgoing.contains { $0.closeVitor }, skipKnowledge: skipKnowledge)
             }
         }
         return WorkflowRunState(pending: [
-            WorkflowFrame(objectID: invocation.inputID, arguments: arguments, variables: variables, modifier: modifier)
-        ])
+            WorkflowFrame(objectID: invocation.inputID, arguments: arguments, variables: variables, modifier: modifier, callDepth: depth)
+        ], keepLauncherOpen: keepOpen, skipKnowledge: skipKnowledge)
     }
 
-    public func run(invocation: WorkflowInvocation, item: WorkflowItem? = nil, modifier: WorkflowModifier = .none) async -> WorkflowRunState {
-        var state = initialState(invocation: invocation, item: item, modifier: modifier)
+    public func run(
+        invocation: WorkflowInvocation,
+        item: WorkflowItem? = nil,
+        modifier: WorkflowModifier = .none,
+        allWorkflows: [Workflow] = [],
+        depth: Int = 0
+    ) async -> WorkflowRunState {
+        if depth >= Self.maxExternalTriggerDepth {
+            return WorkflowRunState(pending: [], logs: [
+                WorkflowLogEntry(objectID: invocation.inputID, title: "External Trigger", detail: "Stopped after \(Self.maxExternalTriggerDepth) external trigger calls.", isError: true)
+            ])
+        }
+        var state = initialState(invocation: invocation, item: item, modifier: modifier, depth: depth)
+        let catalog = resolvedWorkflows(allWorkflows)
         while !state.finished {
-            let didStep = await step(&state)
+            let didStep = await step(&state, workflows: catalog)
             if !didStep { break }
         }
         return state
     }
 
     @discardableResult
-    public func step(_ state: inout WorkflowRunState) async -> Bool {
+    public func step(_ state: inout WorkflowRunState, workflows: [Workflow] = []) async -> Bool {
         guard !state.pending.isEmpty else { return false }
         guard state.processed < state.limit else {
             state.pending = []
@@ -431,13 +643,16 @@ public struct WorkflowEngine: Sendable {
         }
         let frame = state.pending.removeFirst()
         state.processed += 1
+        if frame.closeVitor { state.keepLauncherOpen = true }
         guard let object = workflow.object(id: frame.objectID) else {
             state.logs.append(WorkflowLogEntry(objectID: frame.objectID, title: "Missing object", detail: frame.objectID.uuidString, isError: true))
             return true
         }
-        let result = await process(object, frame: frame)
+        let result = await process(object, frame: frame, workflows: resolvedWorkflows(workflows))
         state.logs.append(result.log)
         state.effects.append(contentsOf: result.effects)
+        if result.keepLauncherOpen { state.keepLauncherOpen = true }
+        if result.skipKnowledge { state.skipKnowledge = true }
         state.pending.append(contentsOf: result.next)
         return true
     }
@@ -455,7 +670,26 @@ public struct WorkflowEngine: Sendable {
         if input.filtersResults, !invocation.argument.isEmpty {
             result.items = WorkflowScriptFilterParser.filter(result.items, query: invocation.argument, mode: input.filterMatchMode)
         }
+        if result.skipKnowledge {
+            for index in result.items.indices where result.items[index].skipKnowledge == nil {
+                result.items[index].skipKnowledge = true
+            }
+        }
+        if result.keepLauncherOpen {
+            for index in result.items.indices where result.items[index].closeVitor == nil {
+                result.items[index].closeVitor = true
+            }
+        }
         return result
+    }
+
+    public func fileFilterResult(_ input: WorkflowObject, query: String) -> WorkflowScriptFilterResult {
+        let spec = FileFilterSpec(object: input, query: query)
+        let provided = fileFilterProvider?(spec) ?? []
+        let items = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? provided
+            : WorkflowScriptFilterParser.filter(provided, query: query, mode: 0)
+        return WorkflowScriptFilterResult(items: items)
     }
 
     public func listFilterResult(_ input: WorkflowObject, query: String) -> WorkflowScriptFilterResult? {
@@ -539,13 +773,70 @@ public struct WorkflowEngine: Sendable {
         }
     }
 
+    public static func matches(frontmostBundleID: String, relatedApps: [String], mode: Int) -> Bool {
+        let front = frontmostBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch mode {
+        case 1:
+            return relatedApps.contains { appMatches($0, frontmost: front) }
+        case 2:
+            return !relatedApps.contains { appMatches($0, frontmost: front) }
+        default:
+            return true
+        }
+    }
+
+    public static func matchingUniversalActions(
+        workflows: [Workflow],
+        inputKind: WorkflowUniversalInputKind,
+        itemCount: Int
+    ) -> [WorkflowUniversalActionHit] {
+        guard itemCount > 0 else { return [] }
+        var hits: [WorkflowUniversalActionHit] = []
+        for workflow in workflows where workflow.enabled {
+            for object in workflow.objects where object.kind == .universalAction {
+                guard let config = object.universalActionConfig, config.showInUniversalActions else { continue }
+                let acceptsKind: Bool
+                switch inputKind {
+                case .text: acceptsKind = config.acceptsText
+                case .url: acceptsKind = config.acceptsURLs
+                case .file: acceptsKind = config.acceptsFiles
+                }
+                guard acceptsKind else { continue }
+                switch config.acceptsMulti {
+                case .single where itemCount != 1: continue
+                case .multi where itemCount < 2: continue
+                case .both: break
+                default: break
+                }
+                hits.append(WorkflowUniversalActionHit(workflow: workflow, object: object))
+            }
+        }
+        return hits
+    }
+
+    private static func appMatches(_ listed: String, frontmost: String) -> Bool {
+        let item = listed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !item.isEmpty, !frontmost.isEmpty else { return false }
+        if item.caseInsensitiveCompare(frontmost) == .orderedSame { return true }
+        let name = URL(fileURLWithPath: item).deletingPathExtension().lastPathComponent
+        return name.caseInsensitiveCompare(frontmost) == .orderedSame
+    }
+
+    private func resolvedWorkflows(_ override: [Workflow]) -> [Workflow] {
+        if !override.isEmpty { return override }
+        if !allWorkflows.isEmpty { return allWorkflows }
+        return [workflow]
+    }
+
     private struct Processed {
         var log: WorkflowLogEntry
         var effects: [WorkflowEffect]
         var next: [WorkflowFrame]
+        var keepLauncherOpen: Bool = false
+        var skipKnowledge: Bool = false
     }
 
-    private func process(_ object: WorkflowObject, frame: WorkflowFrame) async -> Processed {
+    private func process(_ object: WorkflowObject, frame: WorkflowFrame, workflows: [Workflow]) async -> Processed {
         let query = frame.query
         let variables = frame.variables
         func expanded(_ value: String, escaping: Int = 0) -> String {
@@ -555,12 +846,11 @@ public struct WorkflowEngine: Sendable {
             WorkflowLogEntry(objectID: object.id, title: object.title, detail: detail, output: output, isError: error)
         }
         func next(_ arguments: [String] = frame.arguments, variables: [String: String]? = nil, branch: String? = nil) -> [WorkflowFrame] {
-            let frames = outgoingFrames(from: object, arguments: arguments, variables: variables ?? frame.variables, modifier: frame.modifier, branch: branch)
-            return frames
+            outgoingFrames(from: object, arguments: arguments, variables: variables ?? frame.variables, modifier: frame.modifier, branch: branch, depth: frame.callDepth)
         }
 
         switch object.kind {
-        case .keyword, .hotkey, .universalAction, .externalTriggerInput, .junction, .scriptFilter, .listFilter:
+        case .keyword, .hotkey, .universalAction, .externalTriggerInput, .junction, .scriptFilter, .listFilter, .fileFilter:
             return Processed(log: log("Passed “\(query)” through"), effects: [], next: next())
 
         case .runScript, .appleScript:
@@ -647,8 +937,7 @@ public struct WorkflowEngine: Sendable {
             return Processed(log: log(text), effects: [.notification(title: "Workflow Debug", text: text)], next: next())
 
         case .externalTrigger:
-            let trigger = expanded(object.config[string: "triggerid"])
-            return Processed(log: log("External trigger \(trigger) is not connected in Jfred", error: true), effects: [], next: next())
+            return await callExternalTrigger(object, frame: frame, workflows: workflows, log: log)
 
         case .automationTask:
             let task = object.config[string: "taskuid"]
@@ -658,8 +947,55 @@ public struct WorkflowEngine: Sendable {
             let text = readTextFile(object.config[string: "inputfile"]) ?? object.config[string: "text"]
             return Processed(log: log(text), effects: [.largeType(text)], next: next())
 
-        case .userInterface, .unknown:
+        case .userInterface, .userInterfaceImage, .userInterfaceGrid, .userInterfacePDF, .unknown:
             return Processed(log: log("Unsupported object \(object.type)", error: true), effects: [], next: next())
+        }
+    }
+
+    private func callExternalTrigger(
+        _ object: WorkflowObject,
+        frame: WorkflowFrame,
+        workflows: [Workflow],
+        log: (String, String, Bool) -> WorkflowLogEntry
+    ) async -> Processed {
+        let triggerID = object.config[string: "triggerid"].trimmingCharacters(in: .whitespacesAndNewlines)
+        let workflowID = object.config[string: "workflowid"].trimmingCharacters(in: .whitespacesAndNewlines)
+        let passVariables = object.config["passthroughvars"]?.boolValue ?? true
+        guard frame.callDepth + 1 < Self.maxExternalTriggerDepth else {
+            return Processed(log: log("Stopped after \(Self.maxExternalTriggerDepth) external trigger calls.", "", true), effects: [], next: [])
+        }
+        guard let target = externalWorkflow(id: workflowID, in: workflows) else {
+            return Processed(log: log("External workflow \(workflowID) was not found", "", true), effects: [], next: [])
+        }
+        guard let input = target.objects.first(where: { object in
+            object.kind == .externalTriggerInput && object.config[string: "triggerid"] == triggerID
+        }) else {
+            return Processed(log: log("External trigger \(triggerID) was not found", "", true), effects: [], next: [])
+        }
+        var variables = target.resolvedVariables
+        if passVariables {
+            variables.merge(frame.variables) { _, incoming in incoming }
+        }
+        let invocation = WorkflowInvocation(
+            workflowID: target.id,
+            inputID: input.id,
+            keyword: "",
+            argument: frame.query,
+            variables: variables
+        )
+        let nested = WorkflowEngine(workflow: target, runner: runner, environment: environment, allWorkflows: workflows, fileFilterProvider: fileFilterProvider)
+        let state = await nested.run(invocation: invocation, allWorkflows: workflows, depth: frame.callDepth + 1)
+        let nestedDetail = state.logs.map(\.detail).filter { !$0.isEmpty }.joined(separator: "\n")
+        let summary = "Called \(target.name) / \(triggerID)"
+        let entry = log(nestedDetail.isEmpty ? summary : "\(summary)\n\(nestedDetail)", "", state.logs.contains { $0.isError })
+        return Processed(log: entry, effects: state.effects, next: [], keepLauncherOpen: state.keepLauncherOpen, skipKnowledge: state.skipKnowledge)
+    }
+
+    private func externalWorkflow(id workflowID: String, in workflows: [Workflow]) -> Workflow? {
+        let candidates = workflows.filter(\.enabled)
+        if workflowID.isEmpty { return candidates.first { $0.id == workflow.id } ?? workflow }
+        return candidates.first { workflow in
+            workflow.bundleID == workflowID || workflow.id.uuidString == workflowID || workflow.name == workflowID
         }
     }
 
@@ -668,7 +1004,8 @@ public struct WorkflowEngine: Sendable {
         arguments: [String],
         variables: [String: String],
         modifier: WorkflowModifier,
-        branch: String? = nil
+        branch: String? = nil,
+        depth: Int = 0
     ) -> [WorkflowFrame] {
         var links = workflow.outgoing(from: object.id)
         if object.kind == .conditional {
@@ -678,14 +1015,19 @@ public struct WorkflowEngine: Sendable {
                 links = links.filter { ($0.sourceOutputUID ?? "").isEmpty }
             }
         } else {
-            let modifierLinks = links.filter { $0.modifiers != 0 && ($0.modifiers & modifier.rawValue) == $0.modifiers }
-            if !modifierLinks.isEmpty {
-                links = Array(modifierLinks.prefix(1))
+            let pressed = modifier.rawValue
+            let modifierLinks = links.filter { $0.modifiers != 0 && ($0.modifiers & pressed) == $0.modifiers }
+            if let exact = modifierLinks.first(where: { $0.modifiers == pressed }) {
+                links = [exact]
+            } else if let best = modifierLinks.max(by: { $0.modifiers.nonzeroBitCount < $1.modifiers.nonzeroBitCount }) {
+                links = [best]
             } else {
                 links = links.filter { $0.modifiers == 0 }
             }
         }
-        return links.map { WorkflowFrame(objectID: $0.destination, arguments: arguments, variables: variables, modifier: modifier) }
+        return links.map {
+            WorkflowFrame(objectID: $0.destination, arguments: arguments, variables: variables, modifier: modifier, closeVitor: $0.closeVitor, callDepth: depth)
+        }
     }
 
     private func conditionLabel(in object: WorkflowObject, uid: String) -> String? {
@@ -965,7 +1307,10 @@ public enum WorkflowScriptFilterParser {
             return WorkflowScriptFilterResult(
                 items: rows.map { item(from: $0, basePath: nil) },
                 variables: variables,
-                rerun: (object["rerun"] as? NSNumber)?.doubleValue
+                rerun: (object["rerun"] as? NSNumber)?.doubleValue ?? Double(object["rerun"] as? String ?? ""),
+                cache: cache(from: object["cache"]),
+                skipKnowledge: object["skipknowledge"] as? Bool ?? false,
+                keepLauncherOpen: object["vitoclose"] as? Bool ?? object["closevitor"] as? Bool ?? false
             )
         }
         if object["items"] is [Any] {
@@ -1002,14 +1347,19 @@ public enum WorkflowScriptFilterParser {
             } else {
                 modArgs = nil
             }
-            mods[key] = WorkflowItemMod(
+            let text = value["text"] as? [String: Any] ?? [:]
+            let canonical = WorkflowModifier.canonicalKey(key)
+            mods[canonical] = WorkflowItemMod(
                 valid: value["valid"] as? Bool,
                 arguments: modArgs,
                 subtitle: value["subtitle"] as? String,
                 variables: (value["variables"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String },
-                iconPath: (value["icon"] as? [String: Any])?["path"] as? String
+                iconPath: (value["icon"] as? [String: Any])?["path"] as? String,
+                copyText: text["copy"] as? String,
+                largeTypeText: text["largetype"] as? String
             )
         }
+        let text = row["text"] as? [String: Any] ?? [:]
         return WorkflowItem(
             uid: row["uid"] as? String ?? "",
             title: row["title"] as? String ?? "",
@@ -1023,8 +1373,19 @@ public enum WorkflowScriptFilterParser {
             type: row["type"] as? String ?? "default",
             quickLookURL: row["quicklookurl"] as? String ?? "",
             variables: (row["variables"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String },
-            mods: mods
+            mods: mods,
+            copyText: text["copy"] as? String,
+            largeTypeText: text["largetype"] as? String,
+            closeVitor: row["vitoclose"] as? Bool ?? row["closevitor"] as? Bool,
+            skipKnowledge: row["skipknowledge"] as? Bool
         )
+    }
+
+    private static func cache(from value: Any?) -> WorkflowScriptFilterCache? {
+        guard let object = value as? [String: Any] else { return nil }
+        let seconds = (object["seconds"] as? NSNumber)?.doubleValue ?? Double(object["seconds"] as? String ?? "") ?? 0
+        let loose = object["loosereload"] as? Bool ?? (object["loosereload"] as? NSNumber)?.boolValue ?? false
+        return WorkflowScriptFilterCache(seconds: seconds, looseReload: loose)
     }
 
     private static func parseXML(_ text: String) -> WorkflowScriptFilterResult? {

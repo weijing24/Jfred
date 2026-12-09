@@ -4,11 +4,15 @@ import JfredCore
 enum WorkflowRuntime {
     static let runner = ProcessWorkflowRunner()
 
-    static func engine(for workflow: Workflow) -> WorkflowEngine {
+    static func engine(for workflow: Workflow, workflows: [Workflow] = []) -> WorkflowEngine {
         WorkflowEngine(
             workflow: workflow,
             runner: runner,
-            environment: ProcessInfo.processInfo.environment
+            environment: ProcessInfo.processInfo.environment,
+            allWorkflows: workflows,
+            fileFilterProvider: { spec in
+                FileFilterQuery.items(spec: spec, urls: SpotlightSearch.shared.fileFilterURLs(spec))
+            }
         )
     }
 
@@ -16,16 +20,19 @@ enum WorkflowRuntime {
         WorkflowEngine.match(in: workflows, query: query, disabledBuiltins: disabledBuiltins)
     }
 
-    static func rows(for match: WorkflowMatch, result: WorkflowScriptFilterResult) -> [SearchResult] {
+    static func rows(for match: WorkflowMatch, result: WorkflowScriptFilterResult, modifier: WorkflowModifier = .none) -> [SearchResult] {
         let invocation = match.invocation
         return result.items.enumerated().compactMap { index, item in
+            let shown = item.applying(modifiers: modifier)
+            guard shown.valid else { return nil }
             guard let payload = WorkflowRunPayload(invocation: invocation, item: item).json else { return nil }
             let suffix = item.uid.isEmpty ? String(index) : item.uid
+            let subtitle = shown.subtitle.isEmpty ? match.workflow.details : shown.subtitle
             return SearchResult(
                 id: "wf:\(match.workflow.id.uuidString):\(match.input.id.uuidString):\(suffix)",
-                title: item.title,
-                subtitle: item.subtitle.isEmpty ? match.workflow.details : item.subtitle,
-                icon: icon(for: item, workflow: match.workflow, objectUID: match.input.alfredUID),
+                title: shown.title,
+                subtitle: subtitle,
+                icon: icon(for: shown, workflow: match.workflow, objectUID: match.input.alfredUID),
                 kind: "workflow",
                 payload: payload,
                 category: "action",
@@ -53,7 +60,7 @@ enum WorkflowRuntime {
         )
     }
 
-    static func run(payload: WorkflowRunPayload, workflows: [Workflow], forced: String) async -> WorkflowRunState? {
+    static func run(payload: WorkflowRunPayload, workflows: [Workflow], forced: String, modifier: WorkflowModifier = .none) async -> WorkflowRunState? {
         guard let workflow = workflows.first(where: { $0.id == payload.workflowID }) else { return nil }
         let invocation = WorkflowInvocation(
             workflowID: payload.workflowID,
@@ -62,16 +69,21 @@ enum WorkflowRuntime {
             argument: payload.argument,
             variables: payload.variables
         )
-        let modifier = WorkflowModifier(forced: forced)
+        let resolved = modifier == .none ? WorkflowModifier(forced: forced) : modifier
         if let item = payload.item {
-            let applied = item.applying(modifier: modifier)
+            let applied = item.applying(modifiers: resolved)
             guard applied.valid else {
                 return WorkflowRunState(pending: [], logs: [
                     WorkflowLogEntry(objectID: payload.inputID, title: "Workflow", detail: "This result is not valid for the current query.", isError: true)
                 ])
             }
         }
-        return await engine(for: workflow).run(invocation: invocation, item: payload.item, modifier: modifier)
+        return await engine(for: workflow, workflows: workflows).run(
+            invocation: invocation,
+            item: payload.item,
+            modifier: resolved,
+            allWorkflows: workflows
+        )
     }
 
     static func icon(for item: WorkflowItem, workflow: Workflow, objectUID: String? = nil) -> String {
