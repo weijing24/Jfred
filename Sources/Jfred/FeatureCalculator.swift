@@ -15,9 +15,13 @@ extension FeaturesPane {
             }
             SettingsNote("= before your calculation enables advanced mode. Available functions: sqrt, sin, cos, tan, log, ln, abs, pi, e, and more.")
             SettingsLabeled(title: "Result:") {
-                Text("Return copies the result to the clipboard and pastes it into the previous application.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(JfredColor.sub)
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("Use thousands separator in results", isOn: model.bindPref(\.calculatorUseGroupingSeparator))
+                        .toggleStyle(.checkbox)
+                    Text("Return copies the result to the clipboard and pastes it into the previous application.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(JfredColor.sub)
+                }
             }
         }
     }

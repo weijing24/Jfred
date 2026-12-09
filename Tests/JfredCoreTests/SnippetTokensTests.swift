@@ -29,8 +29,8 @@ struct SnippetTokensTests {
     private let posix = Locale(identifier: "en_US_POSIX")
     private let english = Locale(identifier: "en_US")
 
-    private func expand(_ text: String, clipboard: String? = nil, locale: Locale? = nil, timeZone: TimeZone? = nil) -> SnippetExpansion {
-        expandSnippet(text, now: now, clipboard: clipboard, locale: locale ?? posix, timeZone: timeZone ?? utc)
+    private func expand(_ text: String, clipboard: String? = nil, clipboardHistory: [String] = [], locale: Locale? = nil, timeZone: TimeZone? = nil) -> SnippetExpansion {
+        expandSnippet(text, now: now, clipboard: clipboard, clipboardHistory: clipboardHistory, locale: locale ?? posix, timeZone: timeZone ?? utc)
     }
 
     private func styled(_ date: DateFormatter.Style, _ time: DateFormatter.Style, locale: Locale, timeZone: TimeZone) -> String {
@@ -103,6 +103,30 @@ struct SnippetTokensTests {
         let pasted = expand("<{clipboard}>", clipboard: "{date} {cursor} {iso}")
         #expect(pasted.text == "<{date} {cursor} {iso}>")
         #expect(pasted.cursorOffset == 0)
+    }
+
+    @Test func clipboardHistoryIndexLooksUpEachEntry() {
+        let history = ["zero", "one", "two"]
+        #expect(expand("{clipboard:0}", clipboard: "live", clipboardHistory: history).text == "zero")
+        #expect(expand("{clipboard:1}", clipboard: "live", clipboardHistory: history).text == "one")
+        #expect(expand("{clipboard:2}", clipboard: "live", clipboardHistory: history).text == "two")
+        #expect(expand("[{clipboard}] [{clipboard:1}]", clipboard: "live", clipboardHistory: history).text == "[live] [one]")
+        #expect(expand("{cursor}{clipboard:2}!", clipboardHistory: history) == SnippetExpansion(text: "two!", cursorOffset: 4))
+    }
+
+    @Test func clipboardHistoryFallsBackOnlyForTheCurrentClip() {
+        #expect(expand("{clipboard:0}", clipboard: "live").text == "live")
+        #expect(expand("{clipboard:0}", clipboard: nil).text == "")
+        #expect(expand("{clipboard:1}", clipboard: "live").text == "")
+        #expect(expand("{clipboard:3}", clipboard: "live", clipboardHistory: ["only"]).text == "")
+        #expect(expand("x{clipboard:9}y", clipboardHistory: ["a", "b"]).text == "xy")
+    }
+
+    @Test func clipboardHistoryRejectsNonCanonicalIndexes() {
+        let untouched = ["{clipboard:-1}", "{clipboard:01}", "{clipboard:+1}", "{clipboard:}", "{clipboard:1 }", "{clipboard:n}"]
+        for template in untouched {
+            #expect(expand(template, clipboard: "live", clipboardHistory: ["zero", "one"]) == SnippetExpansion(text: template), "\(template)")
+        }
     }
 
     @Test func cursorOffsetCountsCharactersAfterTheToken() {

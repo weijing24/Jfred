@@ -550,28 +550,74 @@ public struct WorkflowEngine: Sendable {
         self.fileFilterProvider = fileFilterProvider
     }
 
-    public static func match(in workflows: [Workflow], query: String, disabledBuiltins: Set<String> = []) -> WorkflowMatch? {
-        var winner: (Workflow, WorkflowObject, String, String, Int)?
+    /// Every enabled search input whose keyword matches `query`.
+    /// A match is an exact keyword (optional argument after a space) or a
+    /// prefix match (the keyword prefixes the query, including the attached
+    /// form that does not require a space, and the query prefixing the keyword).
+    /// Longer keywords come first, then workflow name.
+    public static func matches(query: String, workflows: [Workflow], disabledBuiltins: Set<String> = []) -> [WorkflowMatch] {
+        struct Hit {
+            var match: WorkflowMatch
+            var length: Int
+            var name: String
+            /// The query has entered the whole keyword. These sort ahead of a
+            /// keyword the query only prefixes, so `match` stays the longest
+            /// keyword that is actually complete.
+            var completed: Bool
+        }
+        var hits: [Hit] = []
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let foldedQuery = fold(trimmed)
         for workflow in workflows where workflow.enabled {
             if let builtin = workflow.builtin, disabledBuiltins.contains(builtin) { continue }
             for input in workflow.searchInputs {
                 let keyword = workflow.expandedKeyword(input.keyword)
                 guard !keyword.isEmpty, !keyword.contains("{var:") else { continue }
-                guard let argument = matchKeyword(keyword, in: query, attached: !input.withSpace) else { continue }
-                if let current = winner, current.4 >= keyword.count { continue }
-                winner = (workflow, input, keyword, argument, keyword.count)
+                let foldedKey = fold(keyword)
+                let argument: String
+                let completed: Bool
+                if let exact = matchKeyword(keyword, in: query, attached: !input.withSpace) {
+                    argument = exact
+                    completed = true
+                } else if !foldedQuery.isEmpty, foldedKey.hasPrefix(foldedQuery), foldedKey.count > foldedQuery.count {
+                    argument = ""
+                    completed = false
+                } else {
+                    continue
+                }
+                let variables = workflow.resolvedVariables.merging(["alfred_workflow_keyword": keyword]) { _, new in new }
+                let invocation = WorkflowInvocation(
+                    workflowID: workflow.id,
+                    inputID: input.id,
+                    keyword: keyword,
+                    argument: argument,
+                    variables: variables
+                )
+                hits.append(Hit(
+                    match: WorkflowMatch(workflow: workflow, input: input, invocation: invocation),
+                    length: keyword.count,
+                    name: workflow.name,
+                    completed: completed
+                ))
             }
         }
-        guard let winner else { return nil }
-        let variables = winner.0.resolvedVariables.merging(["alfred_workflow_keyword": winner.2]) { _, new in new }
-        let invocation = WorkflowInvocation(
-            workflowID: winner.0.id,
-            inputID: winner.1.id,
-            keyword: winner.2,
-            argument: winner.3,
-            variables: variables
-        )
-        return WorkflowMatch(workflow: winner.0, input: winner.1, invocation: invocation)
+        hits.sort { lhs, rhs in
+            if lhs.completed != rhs.completed { return lhs.completed && !rhs.completed }
+            if lhs.length != rhs.length { return lhs.length > rhs.length }
+            let order = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+            if order != .orderedSame { return order == .orderedAscending }
+            return lhs.match.invocation.keyword < rhs.match.invocation.keyword
+        }
+        return hits.map(\.match)
+    }
+
+    public static func match(in workflows: [Workflow], query: String, disabledBuiltins: Set<String> = []) -> WorkflowMatch? {
+        let hits = matches(query: query, workflows: workflows, disabledBuiltins: disabledBuiltins)
+        guard let first = hits.first else { return nil }
+        // A keyword the user has not finished typing is a suggestion, not the
+        // workflow to run. `matches` already sorts completed keywords first.
+        guard matchKeyword(first.invocation.keyword, in: query, attached: !first.input.withSpace) != nil else { return nil }
+        return first
     }
 
     /// Returns items for a Script Filter or List Filter input. A plain Keyword

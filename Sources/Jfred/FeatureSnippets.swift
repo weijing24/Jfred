@@ -93,6 +93,14 @@ extension FeaturesPane {
                         Button("+") { addSnippet() }.frame(width: 26)
                         Button("−") { removeSnippet() }.frame(width: 26)
                     }
+                    snippetRichTextRow
+                    SettingsNote("Snippets can include dynamic placeholders such as {clipboard:1}, {clipboard:N}, {date}, and {cursor}.")
+                    HStack(spacing: 8) {
+                        Button("Import .alfredsnippets…") { model.importAlfredSnippets() }
+                        Button("Export .alfredsnippets…") { model.exportAlfredSnippets() }
+                            .disabled(model.snippets.isEmpty)
+                        Spacer()
+                    }
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -221,6 +229,32 @@ extension FeaturesPane {
         guard let id = model.selectedSnippetID else { return }
         model.snippets.removeAll { $0.id == id }
         model.selectedSnippetID = nil
+    }
+
+    var selectedSnippet: Snippet? {
+        guard let id = model.selectedSnippetID else { return nil }
+        return model.snippets.first { $0.id == id }
+    }
+
+    var snippetRichTextRow: some View {
+        HStack(spacing: 8) {
+            if selectedSnippet?.rtf != nil {
+                Text("Rich Text (RTF)")
+                    .font(.system(size: 11, weight: .semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.16)))
+            } else {
+                Text(selectedSnippet == nil ? "Select a snippet" : "Plain text")
+                    .font(.system(size: 11))
+                    .foregroundStyle(JfredColor.sub)
+            }
+            Spacer()
+            Button("Capture Rich Text from Clipboard") { model.captureSelectedSnippetRichText() }
+                .disabled(selectedSnippet == nil)
+            Button("Clear Rich Text") { model.clearSelectedSnippetRichText() }
+                .disabled(selectedSnippet?.rtf == nil)
+        }
     }
 
 }

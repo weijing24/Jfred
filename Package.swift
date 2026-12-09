@@ -44,5 +44,12 @@ let package = Package(
                 .unsafeFlags(["-warnings-as-errors"])
             ]
         ),
+        .testTarget(
+            name: "JfredAppTests",
+            dependencies: ["Jfred", "JfredCore"],
+            swiftSettings: [
+                .unsafeFlags(["-warnings-as-errors"])
+            ]
+        ),
     ]
 )

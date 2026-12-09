@@ -29,16 +29,22 @@ public enum Calculator {
         return value
     }
 
-    public static func format(_ value: Double) -> String {
-        if abs(value) < 1e15, abs(value - value.rounded()) < 1e-9 {
-            return String(format: "%.0f", value.rounded())
+    public static func format(_ value: Double, useGroupingSeparator: Bool = false) -> String {
+        let rounded = value.rounded()
+        let whole = abs(value) < 1e15 && abs(value - rounded) < 1e-9
+        if whole && !useGroupingSeparator {
+            return String(format: "%.0f", rounded)
         }
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
-        formatter.maximumFractionDigits = 10
+        formatter.maximumFractionDigits = whole ? 0 : 10
         formatter.minimumFractionDigits = 0
-        formatter.usesGroupingSeparator = false
-        return formatter.string(from: NSNumber(value: value)) ?? String(value)
+        formatter.usesGroupingSeparator = useGroupingSeparator
+        if useGroupingSeparator {
+            formatter.locale = Locale(identifier: "en_US")
+        }
+        let shown = whole ? rounded : value
+        return formatter.string(from: NSNumber(value: shown)) ?? String(shown)
     }
 }
 

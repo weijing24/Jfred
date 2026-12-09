@@ -92,9 +92,27 @@ extension FeaturesPane {
             }
             SettingsNote("When disabled, copying the same text twice in a row creates two history entries.")
             SettingsLabeled(title: "Clean Up:") {
-                Button("Remove Duplicates Now") { removeDuplicateClips() }
+                Button("Remove Duplicates Now") { model.removeDuplicateClips() }
             }
             SettingsNote("Removes older copies of identical clips, keeping the most recent one.")
+            SettingsLabeled(title: "Clipboard Merging:") {
+                Toggle("Enable Fast Append (double-⌘C appends to latest text clip)", isOn: model.bindPref(\.clipboardFastAppendEnabled))
+                    .toggleStyle(.checkbox)
+            }
+            SettingsLabeled(title: "Separator:") {
+                Picker("", selection: model.bindPref(\.clipboardFastAppendSeparator)) {
+                    Text("Newline").tag("newline")
+                    Text("Space").tag("space")
+                    Text("None").tag("none")
+                }
+                .labelsHidden()
+                .frame(width: 140)
+            }
+            SettingsLabeled(title: "Sound:") {
+                Toggle("Play sound on Fast Append", isOn: model.bindPref(\.clipboardFastAppendPlaySound))
+                    .toggleStyle(.checkbox)
+            }
+            SettingsNote("Rapid consecutive copies merge into the latest text clip. Fast Append joins the next copy with the chosen separator.")
         }
     }
 
@@ -128,13 +146,6 @@ extension FeaturesPane {
             SettingsNote("The clipboard history is stored locally with 0600 permissions inside Jfred's support folder. Items copied from 1Password, Keychain Access, Passwords, Wallet and SecurityAgent are never stored. Enable clearing on quit if you don't want it to persist.")
             stringListEditor(title: "Ignore Apps:", hint: "com.example.app", keyPath: \.clipboardIgnoreApps)
             SettingsNote("Match the bundle identifier, such as com.apple.keychainaccess, or the application name. Only the frontmost application can be ignored.")
-        }
-    }
-
-    func removeDuplicateClips() {
-        var seen = Set<String>()
-        model.clips.removeAll { clip in
-            !seen.insert(clip.text).inserted
         }
     }
 

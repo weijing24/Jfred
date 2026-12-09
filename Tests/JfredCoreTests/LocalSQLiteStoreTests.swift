@@ -119,6 +119,36 @@ struct LocalSQLiteStoreTests {
         #expect(fileHits.count == 1)
     }
 
+    @Test func queryWeightsRoundTripReplaceAndClear() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let when = Date(timeIntervalSinceReferenceDate: 1_700)
+        let store = try LocalSQLiteStore(directory: directory)
+        #expect(store.loadQueryWeights().isEmpty)
+        store.recordQueryWeight(query: "safari", itemID: "app:/Applications/Safari.app", stat: SelectionStat(count: 2, lastSelected: when))
+        store.recordQueryWeight(query: "safari", itemID: "link:docs", stat: SelectionStat(count: 5, lastSelected: when.addingTimeInterval(10)))
+        store.recordQueryWeight(query: "mail", itemID: "app:/Applications/Mail.app", stat: SelectionStat(count: 1, lastSelected: when))
+
+        let loaded = store.loadQueryWeights()
+        #expect(loaded["safari"]?["app:/Applications/Safari.app"] == SelectionStat(count: 2, lastSelected: when))
+        #expect(loaded["safari"]?["link:docs"]?.count == 5)
+        #expect(loaded["mail"]?["app:/Applications/Mail.app"]?.count == 1)
+
+        let replacedWhen = when.addingTimeInterval(30)
+        store.replaceQueryWeights([
+            "notes": ["app:/Applications/Notes.app": SelectionStat(count: 8, lastSelected: replacedWhen)]
+        ])
+        let replaced = store.loadQueryWeights()
+        #expect(replaced.keys.count == 1)
+        #expect(replaced["notes"]?["app:/Applications/Notes.app"] == SelectionStat(count: 8, lastSelected: replacedWhen))
+        #expect(replaced["safari"] == nil)
+
+        let reopened = try LocalSQLiteStore(directory: directory)
+        #expect(reopened.loadQueryWeights()["notes"]?["app:/Applications/Notes.app"]?.count == 8)
+        reopened.clearQueryWeights()
+        #expect(reopened.loadQueryWeights().isEmpty)
+    }
+
     @Test func missingOCRDecodesAsEmpty() throws {
         let json = #"{"date":1,"id":"00000000-0000-0000-0000-000000000001","text":"hi"}"#
         let clip = try JSONDecoder().decode(ClipItem.self, from: Data(json.utf8))

@@ -42,12 +42,21 @@ Jfred 没有复制 nib 或图标，只采用尺寸、层级和交互语义；画
 
 | 文件 | 职责 |
 | --- | --- |
-| `Sources/JfredCore/WorkflowGraph.swift` | 可编码的 `WorkflowValue`、对象/连接/画布模型、旧版线性 Workflow 迁移、Alfred `info.plist` 解析、稳定 UUID |
-| `Sources/JfredCore/WorkflowEngine.swift` | keyword 匹配、Script Filter/List Filter 结果、JSON/XML 解析、节点执行、条件分支、modifier 连线、模板变量、效果列表 |
-| `Sources/JfredCore/WorkflowProcessRunner.swift` | 在 workflow 目录中运行 bash/zsh/php/ruby/python/perl/osascript/swift/外部脚本，注入 `alfred_workflow_*` 环境变量 |
-| `Sources/Jfred/WorkflowRuntime.swift` | 把 workflow 结果映射成启动器行、执行效果、解析选中项 |
-| `Sources/Jfred/PaneWorkflows.swift` | 253pt 工作流列表、66pt 标题栏、对象画布、右侧 220pt 对象库、深色对象配置 sheet、底部调试器 |
-| `Sources/Jfred/JfredStore.swift` | 导入/重载 `.alfredworkflow`、读取完整对象图、保留本地启用状态 |
+| `Sources/JfredCore/WorkflowGraph.swift` | Codable `WorkflowValue`, objects, connections, canvas model, linear-workflow migration, Alfred `info.plist` parsing, stable UUIDs |
+| `Sources/JfredCore/WorkflowPackage.swift` | Zip-slip checks on import. Export writes a real `.alfredworkflow` zip: `info.plist` plus files copied from the workflow directory. |
+| `Sources/JfredCore/WorkflowEngine.swift` | Keyword match, Script Filter/List Filter, JSON/XML, node execution, conditionals, modifier links, template variables. Per-query Knowledge weights honour `skipknowledge`. |
+| `Sources/JfredCore/WorkflowProcessRunner.swift` | Runs bash/zsh/php/ruby/python/perl/osascript/swift/external scripts in the workflow directory and injects `alfred_workflow_*` |
+| `Sources/JfredCore/SnippetPackage.swift` | `.alfredsnippets` import/export with the same zip-slip path checks |
+| `Sources/JfredCore/BrowserData.swift` | Safari, Chrome, Firefox, Arc, Brave, and Edge bookmarks and history. SQLite history and Firefox bookmarks open through a read-only copy of the database plus `-wal` / `-shm`. |
+| `Sources/JfredCore/LocalSQLiteStore.swift` | App SQLite store, including per-query Knowledge weights |
+| `Sources/Jfred/WorkflowRuntime.swift` | Maps workflow results onto launcher rows and runs the selected item |
+| `Sources/Jfred/WorkflowCoordinator.swift` | Workflow import, export, reload, and hotkey registration for the app |
+| `Sources/Jfred/SearchCoordinator.swift` | Co-ranks non-exclusive workflow keywords with web keywords, keeps tier 3–4 fuzzy recall below stronger hits, and streams Spotlight backfill |
+| `Sources/Jfred/ClipboardCoordinator.swift` | Clipboard polling, retention, and Fast Append |
+| `Sources/Jfred/HotkeyCoordinator.swift` | Launcher, selection, and workflow hotkeys |
+| `Sources/Jfred/UniversalActionsCoordinator.swift` | Actions on the current result or the frontmost selection |
+| `Sources/Jfred/PaneWorkflows.swift` | 253pt workflow list, title bar, object canvas, object palette, configuration sheet, debugger |
+| `Sources/Jfred/JfredStore.swift` | Imports and reloads `.alfredworkflow` packages and keeps the local enabled flag |
 
 ### 执行顺序
 
@@ -74,7 +83,7 @@ Keyword、Script Filter、List Filter、Run Script、AppleScript、Open URL、Op
 
 ## 验证
 
-- `./scripts/test.sh`：36 个测试全部通过；新增 WorkflowGraphTests 覆盖导入、Script Filter、条件分支、旧版迁移、模板、真实已安装 workflow 导入和进程运行器。
+- `./scripts/test.sh` runs 270 tests in 37 suites (251 `JfredCoreTests` + 19 `JfredAppTests`). Workflow coverage includes import, Script Filter, conditionals, migration, templates, and `WorkflowPackage` export of a real `.alfredworkflow` zip.
 - `swift build`：通过。
 - 实机回归：导入本机 uicli workflow 后，输入 `uicli login`，Script Filter 返回真实的 AWS profile 行；结果行由 JSON `items` 生成，说明 keyword→脚本→JSON→启动器链路已打通。
 

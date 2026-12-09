@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
+import ImageIO
 import JfredCore
+import UniformTypeIdentifiers
 import Vision
 
 enum ClipboardBoard {
@@ -36,8 +38,10 @@ enum ClipboardBoard {
     }
 
     static func shouldIgnore(app: NSRunningApplication?, extra: [String]) -> Bool {
-        let bundle = app?.bundleIdentifier ?? ""
-        let name = app?.localizedName ?? ""
+        shouldIgnore(bundle: app?.bundleIdentifier ?? "", name: app?.localizedName ?? "", extra: extra)
+    }
+
+    static func shouldIgnore(bundle: String, name: String, extra: [String]) -> Bool {
         if privateBundles.contains(bundle) || privateNames.contains(name) { return true }
         return extra.contains { entry in
             entry.caseInsensitiveCompare(bundle) == .orderedSame || entry.caseInsensitiveCompare(name) == .orderedSame
@@ -85,11 +89,31 @@ enum ClipboardBoard {
         return capture
     }
 
+    /// Puts RTF on the general pasteboard with a plain-text fallback.
+    /// The origin marker tells clipboard history to ignore the write.
+    static func writeRichText(rtf: Data, plainText: String, to board: NSPasteboard = .general) {
+        board.clearContents()
+        let item = NSPasteboardItem()
+        item.setString(plainText, forType: .string)
+        if !rtf.isEmpty { item.setData(rtf, forType: .rtf) }
+        item.setData(Data(), forType: origin)
+        board.writeObjects([item])
+    }
+
+    /// Writes pre-loaded clipboard image bytes to `board` without doing disk I/O on the main actor.
+    static func writeImage(data: Data, type: String?, to board: NSPasteboard = .general) {
+        board.clearContents()
+        let item = NSPasteboardItem()
+        item.setData(data, forType: type == "tiff" ? .tiff : .png)
+        item.setData(Data(), forType: origin)
+        board.writeObjects([item])
+    }
+
     static func write(_ clip: ClipItem, to board: NSPasteboard) {
         board.clearContents()
         switch clip.kind {
         case "image":
-            guard let path = resolvedImagePath(clip.imageFile), let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return }
+            guard let path = resolvedImagePath(clip.imageFile), let data = ClipboardImageFiles.read(at: path) else { return }
             let item = NSPasteboardItem()
             item.setData(data, forType: clip.imageType == "tiff" ? .tiff : .png)
             item.setData(Data(), forType: origin)
@@ -111,7 +135,7 @@ enum ClipboardBoard {
 
     static func sameImage(_ data: Data, as clip: ClipItem?) -> Bool {
         guard clip?.kind == "image", let path = resolvedImagePath(clip?.imageFile),
-              let existing = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return false }
+              let existing = ClipboardImageFiles.read(at: path) else { return false }
         return existing == data
     }
 
@@ -121,16 +145,15 @@ enum ClipboardBoard {
     }
 
     static func saveImage(_ data: Data, type: String, directory: URL) -> String? {
-        let ext = type == "tiff" ? "tiff" : "png"
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let url = directory.appendingPathComponent("\(UUID().uuidString).\(ext)")
-        do {
-            try data.write(to: url, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-            return url.path
-        } catch {
-            return nil
-        }
+        ClipboardImageFiles.write(data: data, type: type, directory: directory)
+    }
+
+    /// Builds an `NSImage` from clipboard bytes. Call on the main actor; the
+    /// bytes themselves come from `ClipboardImageStore`.
+    @MainActor
+    static func image(from data: Data) -> NSImage? {
+        guard let image = NSImage(data: data), image.isValid else { return nil }
+        return image
     }
 
     nonisolated static func recognizeText(in data: Data) -> String? {
@@ -170,6 +193,70 @@ enum ClipboardBoard {
 
     private static func attributedHTML(_ data: Data) -> NSAttributedString? {
         try? NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.html], documentAttributes: nil)
+    }
+}
+
+/// Disk work for clipboard images. The actor's executor is not the main actor,
+/// so writes, reads, PNG transcodes and deletions stay off the UI thread.
+/// `ClipboardBoard.saveImage` still calls the same helpers synchronously so
+/// existing call sites keep compiling.
+actor ClipboardImageStore {
+    static let shared = ClipboardImageStore()
+
+    func write(data: Data, type: String, directory: URL) -> String? {
+        ClipboardImageFiles.write(data: data, type: type, directory: directory)
+    }
+
+    func read(at path: String) -> Data? {
+        ClipboardImageFiles.read(at: path)
+    }
+
+    /// File bytes decoded through ImageIO and re-encoded as PNG.
+    /// A path that is already PNG is returned unchanged.
+    func pngData(at path: String) -> Data? {
+        guard let data = ClipboardImageFiles.read(at: path) else { return nil }
+        if path.lowercased().hasSuffix(".png") { return data }
+        return ClipboardImageFiles.pngData(from: data)
+    }
+
+    func remove(at path: String) {
+        ClipboardImageFiles.remove(at: path)
+    }
+}
+
+enum ClipboardImageFiles {
+    static func write(data: Data, type: String, directory: URL) -> String? {
+        let ext = type == "tiff" ? "tiff" : "png"
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let url = directory.appendingPathComponent("\(UUID().uuidString).\(ext)")
+        do {
+            try data.write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            return url.path
+        } catch {
+            return nil
+        }
+    }
+
+    static func read(at path: String) -> Data? {
+        guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else { return nil }
+        return try? Data(contentsOf: URL(fileURLWithPath: path))
+    }
+
+    static func remove(at path: String) {
+        guard !path.isEmpty else { return }
+        try? FileManager.default.removeItem(atPath: path)
+    }
+
+    static func pngData(from data: Data) -> Data? {
+        guard !data.isEmpty,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        let encoded = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(encoded, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return encoded as Data
     }
 }
 

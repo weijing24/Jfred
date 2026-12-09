@@ -16,6 +16,26 @@ enum WorkflowRuntime {
         )
     }
 
+    /// Script Filter / List Filter items for one matched input.
+    /// `workingDirectory` fills in a missing workflow root. An empty `env` uses the process environment.
+    static func runScriptFilter(match: WorkflowMatch, env: [String: String], workingDirectory: URL?) async -> WorkflowScriptFilterResult? {
+        var workflow = match.workflow
+        if workflow.rootPath == nil, let workingDirectory {
+            workflow.rootPath = workingDirectory.path
+        }
+        let environment = env.isEmpty ? ProcessInfo.processInfo.environment : env
+        let engine = WorkflowEngine(
+            workflow: workflow,
+            runner: runner,
+            environment: environment,
+            allWorkflows: [],
+            fileFilterProvider: { spec in
+                FileFilterQuery.items(spec: spec, urls: SpotlightSearch.shared.fileFilterURLs(spec))
+            }
+        )
+        return await engine.results(for: match.invocation)
+    }
+
     static func match(in workflows: [Workflow], query: String, disabledBuiltins: Set<String>) -> WorkflowMatch? {
         WorkflowEngine.match(in: workflows, query: query, disabledBuiltins: disabledBuiltins)
     }

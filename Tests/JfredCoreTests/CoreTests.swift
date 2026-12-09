@@ -115,7 +115,9 @@ struct CoreTests {
         ]
         context.settings = [SettingRecord(id: "sharing", name: "Sharing", url: "x-apple.systempreferences:com.apple.Sharing-Settings.extension")]
         let rows = Search.results(for: "ha", context: context)
-        #expect(rows.map(\.title) == ["HagimiMonitor", "Claude Code URL Handler"])
+        // Tier 0-2 stays in front. Substring and fuzzy recall may follow when those hits are scarce.
+        #expect(rows.prefix(2).map(\.title) == ["HagimiMonitor", "Claude Code URL Handler"])
+        #expect(rows.dropFirst(2).allSatisfy { $0.tier >= 3 })
     }
 
     @Test func applicationsFolderRanksBeforeOtherApps() {

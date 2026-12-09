@@ -49,7 +49,8 @@ Hopper demo 的伪代码是接近汇编的形态，不能当作可编译的源�
 ## 从证据得到的关键事实
 
 - Preferences 主窗口 1180×766，左侧 icon rail 80pt，Features 列表 240pt，行高 42pt，图标 34×34。
-- Features 共 16 项：Default Results、File Search、Universal Actions、Web Search、Web Bookmarks、Clipboard History、Snippets、Calculator、Dictionary、Contacts、Music、1Password、System、Terminal、Large Type、Previews。
+- Alfred Preferences lists 16 feature pages: Default Results, File Search, Universal Actions, Web Search, Web Bookmarks, Clipboard History, Snippets, Calculator, Dictionary, Contacts, Music, 1Password, System, Terminal, Large Type, and Previews.
+- Jfred's `FeatureID` has 14 built-in features. Address-book Contacts and the Music / iTunes Mini Player are not implemented. There is no `ContactsIndex.swift` and no `MusicService.swift`. The app does not request Contacts or Music permissions.
 - 页面标题栏高约 78pt，底色 `#D9D9D9`；内容底色 `#ECECEC`，白色圆角表单面板；输入框/表格为白底细边框。
 - Clipboard 的页面分为 History / Merging / Advanced 三页；保留项按 Plain Text / Images / File Lists 分别设置；默认忽略 Concealed 与 Auto Generated，默认屏蔽 1Password、Keychain Access、Passwords、Wallet、SecurityAgent。
 - 偏好默认键可从 `Alfred Preferences Defaults.plist` 读取；10 个 `.alfredappearance` 主题文件用于提取窗口宽度、圆角、内边距、字号、颜色与行高。本实现只采纳数值与语义，没有复制主题文件、壁纸或代码。
@@ -58,5 +59,6 @@ Hopper demo 的伪代码是接近汇编的形态，不能当作可编译的源�
 
 - 不复制 Alfred 的图标、主题壁纸、nib 文件、字符串表或反编译代码。
 - 界面文字是功能性标签（例如 “Default Results”“Clipboard History”），为了兼容性保留；其余说明文字为独立撰写。
+- Current tree: 32 Swift files in `Sources/JfredCore` and 43 in `Sources/Jfred`. App coordinators are `SearchCoordinator`, `ClipboardCoordinator`, `WorkflowCoordinator`, `HotkeyCoordinator`, and `UniversalActionsCoordinator`. `LocalSQLiteStore`, `BrowserData`, and `SnippetPackage` cover the SQLite store, read-only browser snapshots, and `.alfredsnippets` archives. Tests: 270 across 37 suites (251 `JfredCoreTests` + 19 `JfredAppTests`).
 - Jfred 与 Running with Crayons 无关联。Alfred 是其所有者的商标。
 - 逆向仅用于本机互操作与独立实现；分发前请自行评估当地法律与 Alfred EULA。

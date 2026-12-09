@@ -23,6 +23,8 @@ public struct SnippetExpansion: Equatable, Sendable {
 /// - `{iso}`: ISO 8601 in UTC.
 /// - `{clipboard}`: `clipboard`, the plain-text clipboard read before Jfred
 ///   writes anything for the paste. Empty when there is none.
+/// - `{clipboard:N}`: `clipboardHistory[N]` when that index exists. `{clipboard:0}`
+///   uses `clipboard` when the history is empty. Any other missing index is empty.
 /// - `{random:UUID}`: a new UUID.
 /// - `{cursor}`: removed; the first one sets `cursorOffset`. Later ones are dropped.
 ///
@@ -32,10 +34,17 @@ public func expandSnippet(
     _ template: String,
     now: Date = Date(),
     clipboard: String? = nil,
+    clipboardHistory: [String] = [],
     locale: Locale = .current,
     timeZone: TimeZone = .current
 ) -> SnippetExpansion {
-    let resolver = SnippetTokenResolver(now: now, clipboard: clipboard, locale: locale, timeZone: timeZone)
+    let resolver = SnippetTokenResolver(
+        now: now,
+        clipboard: clipboard,
+        clipboardHistory: clipboardHistory,
+        locale: locale,
+        timeZone: timeZone
+    )
     var beforeCursor = ""
     // Becomes non-nil at the first `{cursor}`; text from there on goes here.
     var afterCursor: String?
@@ -79,6 +88,7 @@ public func snippetPreviewText(_ template: String) -> String {
 private struct SnippetTokenResolver {
     let now: Date
     let clipboard: String?
+    let clipboardHistory: [String]
     let locale: Locale
     let timeZone: TimeZone
 
@@ -105,9 +115,21 @@ private struct SnippetTokenResolver {
             return formatter.string(from: now)
         case "random":
             return argument.caseInsensitiveCompare("UUID") == .orderedSame ? UUID().uuidString : nil
+        case "clipboard":
+            guard let index = Self.clipboardIndex(argument) else { return nil }
+            if index < clipboardHistory.count { return clipboardHistory[index] }
+            if index == 0 && clipboardHistory.isEmpty { return clipboard ?? "" }
+            return ""
         default:
             return nil
         }
+    }
+
+    /// `{clipboard:N}` accepts a canonical non-negative integer, so `{clipboard:01}`
+    /// and `{clipboard:-1}` stay as typed.
+    private static func clipboardIndex(_ argument: String) -> Int? {
+        guard let index = Int(argument), index >= 0, String(index) == argument else { return nil }
+        return index
     }
 
     private static func style(named name: String) -> DateFormatter.Style? {

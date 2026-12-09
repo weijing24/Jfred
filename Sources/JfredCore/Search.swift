@@ -58,17 +58,16 @@ public enum Search {
             )]
         }
 
-        let webHits = mergedWebKeywords(for: trimmed, context: context)
-        if !webHits.isEmpty {
-            return cap(webHits, context: context)
-        }
         if let viewer = clipboardViewerResults(for: trimmed, context: context) {
             return viewer
         }
 
         var found: [SearchResult] = []
+        // Web keywords rank with everything else. Exact keyword hits use a high
+        // score and band so they stay near the top without hiding apps or workflows.
+        found.append(contentsOf: mergedWebKeywords(for: trimmed, context: context))
         if context.preferences.calculatorEnabled, Calculator.allows(trimmed, advanced: context.preferences.calculatorAdvanced), let value = Calculator.evaluate(trimmed) {
-            let text = Calculator.format(value)
+            let text = Calculator.format(value, useGroupingSeparator: context.preferences.calculatorUseGroupingSeparator)
             found.append(make(
                 id: "calc:\(text)",
                 title: text,
@@ -104,6 +103,22 @@ public enum Search {
                 category: "general",
                 score: 1.7
             ))
+        }
+        if context.preferences.dictionaryEnabled, context.preferences.dictionarySpellEnabled, let word = argument(of: context.preferences.dictionarySpellKeyword, in: trimmed), !word.isEmpty {
+            for (index, suggestion) in context.spellSuggestions.enumerated() {
+                let title = suggestion.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty else { continue }
+                found.append(make(
+                    id: "spell:\(index):\(title)",
+                    title: title,
+                    subtitle: "Spelling  ·  \(word)",
+                    icon: "symbol:textformat.abc",
+                    kind: "spelling",
+                    payload: title,
+                    category: "general",
+                    score: 1.66 - Double(index) * 0.01
+                ))
+            }
         }
 
         let needle = trimmed
@@ -204,7 +219,29 @@ public enum Search {
                 tier: match.tier
             ))
         }
-        for (workflow, entry) in zip(index.workflows.records, index.workflows.entries) where workflow.enabled {
+        let workflowHits = WorkflowEngine.matches(query: needle, workflows: context.workflows)
+        let workflowHitIDs = Set(workflowHits.map { $0.workflow.id })
+        for hit in workflowHits {
+            let completed = matchKeyword(hit.invocation.keyword, in: needle, attached: !hit.input.withSpace) != nil
+            let keys = [MatchKey(hit.workflow.name), MatchKey(hit.invocation.keyword)]
+            let field = keptMatch(query, keys)
+            // A finished keyword stays beside web and app hits. A keyword the
+            // query only prefixes keeps the ordinary name/keyword score.
+            let score = completed ? 1.72 : (field?.score ?? 0.9)
+            let tier = completed ? 0 : (field?.tier ?? 1)
+            found.append(make(
+                id: "complete:\(hit.workflow.id.uuidString):\(hit.input.id.uuidString)",
+                title: hit.workflow.name,
+                subtitle: hit.invocation.keyword,
+                icon: hit.workflow.resolvedIcon().resource,
+                kind: "complete",
+                payload: hit.invocation.keyword + " ",
+                category: "action",
+                score: score,
+                tier: tier
+            ))
+        }
+        for (workflow, entry) in zip(index.workflows.records, index.workflows.entries) where workflow.enabled && !workflowHitIDs.contains(workflow.id) {
             guard let match = keptMatch(query, entry.keys) else { continue }
             // Icon lookup checks the disk; do it only for rows that match.
             found.append(make(
@@ -275,6 +312,20 @@ public enum Search {
                     tier: match.tier
                 ))
             }
+        }
+        appendBrowserHistory(&found, trimmed: trimmed, query: query, context: context)
+
+        let primaryCount = found.filter { $0.tier <= 2 }.count
+        if primaryCount < 6, query.folded.count >= 2 {
+            let loose = fuzzyRecall(
+                query: query,
+                context: context,
+                index: index,
+                excluding: Set(found.map(\.id)),
+                bookmarks: showBookmarks,
+                bookmarkQuery: bookmarkNeedle == needle ? query : MatchQuery(bookmarkNeedle)
+            )
+            found.append(contentsOf: loose)
         }
 
         let ranked = sortRows(rankRows(found, query: needle, context: context))
@@ -498,8 +549,12 @@ public enum Search {
     }
 
     /// `/Applications` apps whose names contain the query, then other apps that contain it,
-    /// then System Settings panes, then remaining matches.
+    /// then System Settings panes, then remaining matches. Exact web keywords share
+    /// the top band. Tier 3-4 recall stays strictly below every tier 0-2 hit.
     private static func rankBand(_ item: SearchResult, foldedQuery: String) -> Int {
+        if item.id.hasPrefix("webkw:") { return 0 }
+        if item.tier >= 3 { return 9 }
+        if item.kind == "complete", item.score >= 1.6 { return 1 }
         guard item.kind == "app" else { return item.kind == "settings" ? 2 : 5 }
         let nameHit = !foldedQuery.isEmpty && fold(item.title).contains(foldedQuery)
         let applications = item.payload.range(of: "/Applications/", options: [.anchored, .caseInsensitive]) != nil
@@ -520,11 +575,25 @@ public enum Search {
 
     private static func rankRows(_ items: [SearchResult], query: String, context: SearchContext?) -> [RankedRow] {
         let folded = fold(query)
-        let latched = context?.preferences.topResultLatching == true ? context?.knowledge[folded] : nil
+        let latching = context?.preferences.topResultLatching == true
+        let latched = latching ? context?.knowledge[folded] : nil
+        let perQuery = context?.queryWeights[folded] ?? [:]
         let now = context?.now ?? Date()
         return items.map { item in
-            let stat = context?.selections[item.id]
-            let frecency = selectionFrecency(count: stat?.count ?? 0, lastSelected: stat?.lastSelected ?? .distantPast, now: now)
+            if item.skipsKnowledge {
+                return RankedRow(
+                    row: item,
+                    band: rankBand(item, foldedQuery: folded),
+                    latched: false,
+                    frecency: 0,
+                    total: item.score
+                )
+            }
+            let queryStat = perQuery[item.id]
+            let globalStat = context?.selections[item.id]
+            let queryFrecency = selectionFrecency(count: queryStat?.count ?? 0, lastSelected: queryStat?.lastSelected ?? .distantPast, now: now)
+            let globalFrecency = selectionFrecency(count: globalStat?.count ?? 0, lastSelected: globalStat?.lastSelected ?? .distantPast, now: now)
+            let frecency = queryFrecency + globalFrecency
             return RankedRow(
                 row: item,
                 band: rankBand(item, foldedQuery: folded),
@@ -533,6 +602,11 @@ public enum Search {
                 total: item.score + min(0.45, frecency * 0.08)
             )
         }
+    }
+
+    /// Ranked order of an explicit row list. Tests use this to check knowledge suppression.
+    static func ordered(_ items: [SearchResult], query: String, context: SearchContext) -> [SearchResult] {
+        sortRows(rankRows(items, query: query, context: context)).map(\.row)
     }
 
     /// Band, the latched top result, match tier, score plus frecency, frecency,
@@ -600,6 +674,11 @@ public enum Search {
                     category: "clipboard",
                     score: 1.05
                 ))
+            }
+        }
+        if context.preferences.browserHistoryEnabled, context.preferences.browserHistoryResultMode == "default" {
+            for record in context.browserHistory.prefix(5) {
+                rows.append(historyRow(record, score: 1.02, tier: 1))
             }
         }
         if rows.isEmpty {
@@ -779,9 +858,184 @@ extension Search {
                 kind: query.isEmpty ? "complete" : "url",
                 payload: query.isEmpty ? search.keyword + " " : context.preferences.resolvedURL(for: search, query: query),
                 category: "navigation",
-                score: 1.6
+                score: 2.2
             ))
         }
         return rows
+    }
+
+    private static func appendBrowserHistory(_ found: inout [SearchResult], trimmed: String, query: MatchQuery, context: SearchContext) {
+        let prefs = context.preferences
+        guard prefs.browserHistoryEnabled, !context.browserHistory.isEmpty else { return }
+        let mode = prefs.browserHistoryResultMode
+        var needle = ""
+        var show = false
+        if mode == "keyword" {
+            guard let argument = argument(of: prefs.browserHistoryKeyword, in: trimmed) else { return }
+            needle = argument.trimmingCharacters(in: .whitespacesAndNewlines)
+            show = true
+        } else if mode == "default" {
+            needle = trimmed
+            show = needle.count >= 2
+        }
+        guard show else { return }
+        if needle.isEmpty {
+            let recent = context.browserHistory.sorted { lhs, rhs in
+                (lhs.lastVisited ?? .distantPast) > (rhs.lastVisited ?? .distantPast)
+            }
+            for record in recent.prefix(12) {
+                found.append(historyRow(record, score: 1.45, tier: 0))
+            }
+            return
+        }
+        let historyQuery = needle == trimmed ? query : MatchQuery(needle)
+        guard historyQuery.folded.count >= (mode == "keyword" ? 1 : 2) else { return }
+        for record in context.browserHistory {
+            let keys = [MatchKey(record.title), MatchKey(record.url)]
+            guard let match = keptMatch(historyQuery, keys, dampen: 0.9) else { continue }
+            found.append(historyRow(record, score: match.score, tier: match.tier))
+        }
+    }
+
+    private static func historyRow(_ record: BookmarkRecord, score: Double, tier: Int) -> SearchResult {
+        make(
+            id: "history:\(record.id)",
+            title: record.title.isEmpty ? record.url : record.title,
+            subtitle: record.source.isEmpty ? record.url : record.source + "  ·  " + record.url,
+            icon: "symbol:clock",
+            kind: "history",
+            payload: record.url,
+            category: "navigation",
+            score: score,
+            tier: tier
+        )
+    }
+
+    /// Substring and fuzzy hits used only when tier 0-2 results are scarce.
+    /// At most 12 rows, each with score >= 0.60 and tier 3 or 4.
+    private static func fuzzyRecall(
+        query: MatchQuery,
+        context: SearchContext,
+        index: SearchIndex,
+        excluding: Set<String>,
+        bookmarks: Bool,
+        bookmarkQuery: MatchQuery
+    ) -> [SearchResult] {
+        var extra: [SearchResult] = []
+        func keep(_ row: SearchResult) {
+            guard row.tier >= 3, row.tier <= 4, row.score >= 0.60, !excluding.contains(row.id) else { return }
+            guard !extra.contains(where: { $0.id == row.id }) else { return }
+            extra.append(row)
+        }
+        for (app, entry) in zip(index.apps.records, index.apps.entries) where entry.included {
+            guard let match = looseMatch(query, entry.keys) else { continue }
+            keep(make(
+                id: "app:\(app.path)",
+                title: app.name,
+                subtitle: app.path,
+                icon: "file:\(app.path)",
+                kind: "app",
+                payload: app.path,
+                category: "general",
+                score: match.score,
+                tier: match.tier
+            ))
+        }
+        for (place, key) in zip(index.places.records, index.places.entries) {
+            guard let match = looseMatch(query, [key]) else { continue }
+            keep(make(
+                id: "place:\(place.id)",
+                title: place.name,
+                subtitle: place.id == "computer" ? "Open Computer in Finder" : place.path,
+                icon: place.path.isEmpty ? "symbol:desktopcomputer" : "file:\(place.path)",
+                kind: "place",
+                payload: place.id,
+                category: "navigation",
+                score: match.score,
+                tier: match.tier
+            ))
+        }
+        if context.preferences.systemSettingsEnabled {
+            for (setting, key) in zip(index.settings.records, index.settings.entries) {
+                guard let match = looseMatch(query, [key]) else { continue }
+                keep(make(
+                    id: "set:\(setting.id)",
+                    title: setting.name,
+                    subtitle: "System Settings",
+                    icon: "symbol:gearshape",
+                    kind: "settings",
+                    payload: setting.url,
+                    category: "general",
+                    score: match.score,
+                    tier: match.tier
+                ))
+            }
+        }
+        for (command, entry) in zip(SystemCommand.all, SearchIndex.commands) {
+            if context.preferences.systemDisabled.contains(command.id) { continue }
+            if command.id == "ejectall", !context.preferences.ejectAllEnabled { continue }
+            let commandKeys: [MatchKey]
+            if let custom = context.preferences.systemKeywords[command.id] {
+                commandKeys = [index.systemKeywords[command.id] ?? MatchKey(custom), entry.title]
+            } else {
+                commandKeys = entry.titleAndKeywords
+            }
+            guard let match = looseMatch(query, commandKeys) else { continue }
+            keep(make(
+                id: "sys:\(command.id)",
+                title: command.title,
+                subtitle: command.subtitle,
+                icon: "symbol:\(command.symbol)",
+                kind: "system",
+                payload: command.id,
+                category: command.category,
+                score: match.score,
+                tier: match.tier
+            ))
+        }
+        if bookmarks, bookmarkQuery.folded.count >= 2 {
+            for (link, keys) in zip(index.links.records, index.links.entries) {
+                guard let match = looseMatch(bookmarkQuery, keys, dampen: 0.88) else { continue }
+                keep(make(
+                    id: "link:\(link.id)",
+                    title: link.title.isEmpty ? link.url : link.title,
+                    subtitle: link.source + "  ·  " + link.url,
+                    icon: "symbol:bookmark",
+                    kind: "url",
+                    payload: link.url,
+                    category: "navigation",
+                    score: match.score,
+                    tier: match.tier
+                ))
+            }
+        }
+        for (workflow, entry) in zip(index.workflows.records, index.workflows.entries) where workflow.enabled {
+            guard let match = looseMatch(query, entry.keys) else { continue }
+            keep(make(
+                id: "complete:\(workflow.id.uuidString)",
+                title: workflow.name,
+                subtitle: entry.keyword,
+                icon: workflow.resolvedIcon().resource,
+                kind: "complete",
+                payload: entry.keyword + " ",
+                category: "action",
+                score: match.score,
+                tier: match.tier
+            ))
+        }
+        extra.sort { lhs, rhs in
+            if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
+            if abs(lhs.score - rhs.score) > 0.000_001 { return lhs.score > rhs.score }
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }
+        return Array(extra.prefix(12))
+    }
+
+    /// Tier 3 or 4 only, and only when the score stays at or above 0.60.
+    private static func looseMatch(_ query: MatchQuery, _ keys: [MatchKey], dampen: Double = 1) -> FieldMatch? {
+        guard var match = bestFieldMatch(query: query, keys: keys, maxTier: 4) else { return nil }
+        match.score *= dampen
+        guard match.tier >= 3, match.tier <= 4, match.score >= 0.60 else { return nil }
+        return match
     }
 }

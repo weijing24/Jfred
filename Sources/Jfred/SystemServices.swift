@@ -380,64 +380,136 @@ enum FileSearch {
 }
 
 enum BookmarkIndex {
-    static func load(preferences: Preferences) -> [LinkRecord] {
-        var links: [LinkRecord] = []
-        if preferences.chromeBookmarks { links.append(contentsOf: chromeBookmarks()) }
-        if preferences.safariBookmarks { links.append(contentsOf: safariBookmarks()) }
-        return links
+    static func load(preferences: Preferences, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [LinkRecord] {
+        BrowserDataIndex.bookmarks(preferences: preferences, home: home).map {
+            LinkRecord(id: $0.id, title: $0.title, url: $0.url, source: $0.source)
+        }
     }
 
-    private static func chromeBookmarks() -> [LinkRecord] {
-        let root = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/Google/Chrome")
-        guard let dirs = try? FileManager.default.contentsOfDirectory(atPath: root) else { return [] }
-        var links: [LinkRecord] = []
-        for dir in dirs {
-            let url = URL(fileURLWithPath: root).appendingPathComponent(dir).appendingPathComponent("Bookmarks")
-            guard let data = try? Data(contentsOf: url),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let roots = json["roots"] as? [String: Any]
-            else { continue }
-            for (_, value) in roots {
-                walkChrome(value, into: &links, source: "Chrome")
+    static func history(preferences: Preferences, home: URL = FileManager.default.homeDirectoryForCurrentUser, limit: Int = BrowserDataIndex.historyLimit) -> [BookmarkRecord] {
+        BrowserDataIndex.history(preferences: preferences, home: home, limit: limit)
+    }
+}
+
+/// Bookmark and history reads for Safari, Chrome, Firefox, Arc, Brave and Edge.
+/// History databases go through `BrowserData`, which copies the SQLite file and
+/// its `-wal` / `-shm` siblings before opening the copy read-only.
+/// Neither method hops to the main actor.
+enum BrowserDataIndex {
+    static let historyLimit = 500
+
+    static func bookmarks(preferences: Preferences, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [BookmarkRecord] {
+        var rows: [BookmarkRecord] = []
+        for file in BrowserData.defaultBookmarkFiles(home: home) where browserEnabled(file.browser, preferences) {
+            rows.append(contentsOf: loadBookmarks(file))
+        }
+        return dedupe(rows)
+    }
+
+    static func history(preferences: Preferences, home: URL = FileManager.default.homeDirectoryForCurrentUser, limit: Int = historyLimit) -> [BookmarkRecord] {
+        guard preferences.browserHistoryEnabled else { return [] }
+        let cap = min(max(0, limit), 2000)
+        var buckets: [[BookmarkRecord]] = []
+        for file in BrowserData.defaultHistoryFiles(home: home) where browserEnabled(file.browser, preferences) {
+            buckets.append(loadHistory(file, limit: cap))
+        }
+        return mergeRoundRobin(buckets, limit: cap)
+    }
+
+    private static func browserEnabled(_ browser: String, _ preferences: Preferences) -> Bool {
+        switch browser {
+        case "Safari": return preferences.safariBookmarks
+        case "Chrome": return preferences.chromeBookmarks
+        case "Firefox": return preferences.firefoxBookmarks
+        case "Arc": return preferences.arcBookmarks
+        case "Brave": return preferences.braveBookmarks
+        case "Edge": return preferences.edgeBookmarks
+        default: return false
+        }
+    }
+
+    private static func loadBookmarks(_ file: BrowserProfileFile) -> [BookmarkRecord] {
+        switch file.browser {
+        case "Safari":
+            return (try? BrowserData.loadSafariBookmarks(at: file.url)) ?? []
+        case "Firefox":
+            return (try? BrowserData.loadFirefoxBookmarks(at: file.url)) ?? []
+        default:
+            return (try? BrowserData.loadChromiumBookmarks(at: file.url, source: file.browser)) ?? []
+        }
+    }
+
+    private static func loadHistory(_ file: BrowserProfileFile, limit: Int) -> [BookmarkRecord] {
+        switch file.browser {
+        case "Safari":
+            return (try? BrowserData.loadSafariHistory(at: file.url, limit: limit)) ?? []
+        case "Firefox":
+            return (try? BrowserData.loadFirefoxHistory(at: file.url, limit: limit)) ?? []
+        default:
+            return (try? BrowserData.loadChromiumHistory(at: file.url, source: file.browser, limit: limit)) ?? []
+        }
+    }
+
+    private static func dedupe(_ rows: [BookmarkRecord]) -> [BookmarkRecord] {
+        var seen = Set<String>()
+        var out: [BookmarkRecord] = []
+        for row in rows {
+            let url = row.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !url.isEmpty, seen.insert(url).inserted else { continue }
+            out.append(row)
+        }
+        return out
+    }
+
+    /// One row per URL, taking turns across browsers so one profile cannot fill the cap.
+    private static func mergeRoundRobin(_ buckets: [[BookmarkRecord]], limit: Int) -> [BookmarkRecord] {
+        var merged: [BookmarkRecord] = []
+        var seen = Set<String>()
+        var index = 0
+        while merged.count < limit {
+            var progressed = false
+            for bucket in buckets {
+                guard index < bucket.count else { continue }
+                progressed = true
+                let row = bucket[index]
+                let url = row.url.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !url.isEmpty, seen.insert(url).inserted else { continue }
+                merged.append(row)
+                if merged.count >= limit { break }
             }
+            if !progressed { break }
+            index += 1
         }
-        return links
-    }
-
-    private static func walkChrome(_ node: Any, into links: inout [LinkRecord], source: String) {
-        guard let dict = node as? [String: Any] else { return }
-        if let type = dict["type"] as? String, type == "url", let url = dict["url"] as? String {
-            let title = dict["name"] as? String ?? url
-            links.append(LinkRecord(id: "chrome:\(url)", title: title, url: url, source: source))
-        }
-        if let children = dict["children"] as? [Any] {
-            for child in children { walkChrome(child, into: &links, source: source) }
-        }
-    }
-
-    private static func safariBookmarks() -> [LinkRecord] {
-        let url = URL(fileURLWithPath: (NSHomeDirectory() as NSString).appendingPathComponent("Library/Safari/Bookmarks.plist"))
-        guard let data = try? Data(contentsOf: url),
-              let root = try? PropertyListSerialization.propertyList(from: data, format: nil)
-        else { return [] }
-        var links: [LinkRecord] = []
-        walkSafari(root, into: &links)
-        return links
-    }
-
-    private static func walkSafari(_ node: Any, into links: inout [LinkRecord]) {
-        guard let dict = node as? [String: Any] else { return }
-        if let url = dict["URLString"] as? String {
-            let title = (dict["URIDictionary"] as? [String: Any])?["title"] as? String ?? dict["Title"] as? String ?? url
-            links.append(LinkRecord(id: "safari:\(url)", title: title, url: url, source: "Safari"))
-        }
-        if let children = dict["Children"] as? [Any] {
-            for child in children { walkSafari(child, into: &links) }
-        }
+        return merged
     }
 }
 
 enum DictionaryLookup {
+    /// Spelling guesses for `word`. Empty when the checker accepts it.
+    /// `NSSpellChecker` is main-thread-only, so a background caller hops over.
+    static func spell(_ word: String) -> [String] {
+        let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        if Thread.isMainThread { return spellOnMain(trimmed) }
+        return DispatchQueue.main.sync { spellOnMain(trimmed) }
+    }
+
+    private static func spellOnMain(_ word: String) -> [String] {
+        let checker = NSSpellChecker.shared
+        let language = checker.language()
+        let range = checker.checkSpelling(of: word, startingAt: 0, language: language, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
+        guard range.location != NSNotFound, range.length > 0 else { return [] }
+        let guesses = checker.guesses(forWordRange: range, in: word, language: language, inSpellDocumentWithTag: 0) ?? []
+        var seen = Set<String>()
+        var results: [String] = []
+        for guess in guesses {
+            let trimmed = guess.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed.lowercased()).inserted else { continue }
+            results.append(trimmed)
+        }
+        return results
+    }
+
     static func define(_ word: String) -> String? {
         let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -702,7 +774,8 @@ final class SnippetExpander: @unchecked Sendable {
     @MainActor
     private func expand(_ replacement: String, deleting deletes: Int) {
         // Read before the temporary write below replaces the clipboard.
-        let expansion = expandSnippet(replacement, clipboard: TemporaryClipboard.userText())
+        let history = AppRuntime.model?.clipboardCoordinator.recentTextHistory() ?? []
+        let expansion = expandSnippet(replacement, clipboard: TemporaryClipboard.userText(), clipboardHistory: history)
         lock.lock()
         buffer = ""
         let restore = restoreClipboard

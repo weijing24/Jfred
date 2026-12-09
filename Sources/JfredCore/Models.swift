@@ -251,11 +251,29 @@ public struct Preferences: Codable, Equatable, Sendable {
 
     // Calculator additions.
     public var calculatorAdvanced: Bool
+    public var calculatorUseGroupingSeparator: Bool
 
     // Dictionary.
     public var dictionaryDefineEnabled: Bool
     public var dictionaryDefineKeyword: String
     public var dictionaryPasteOnAction: Bool
+    public var dictionarySpellEnabled: Bool
+    public var dictionarySpellKeyword: String
+
+    // Extra bookmark sources and browser history.
+    public var firefoxBookmarks: Bool
+    public var arcBookmarks: Bool
+    public var braveBookmarks: Bool
+    public var edgeBookmarks: Bool
+    public var browserHistoryEnabled: Bool
+    public var browserHistoryKeyword: String
+    /// "default" mixes history into normal results. "keyword" waits for `browserHistoryKeyword`.
+    public var browserHistoryResultMode: String
+
+    // Clipboard fast append.
+    public var clipboardFastAppendEnabled: Bool
+    public var clipboardFastAppendSeparator: String
+    public var clipboardFastAppendPlaySound: Bool
 
     // Terminal.
     public var terminalPrefix: String
@@ -419,9 +437,22 @@ public struct Preferences: Codable, Equatable, Sendable {
         fileTouchFolders = false
         fileTouchAliases = false
         calculatorAdvanced = true
+        calculatorUseGroupingSeparator = false
         dictionaryDefineEnabled = true
         dictionaryDefineKeyword = "define"
         dictionaryPasteOnAction = false
+        dictionarySpellEnabled = true
+        dictionarySpellKeyword = "spell"
+        firefoxBookmarks = true
+        arcBookmarks = true
+        braveBookmarks = true
+        edgeBookmarks = true
+        browserHistoryEnabled = true
+        browserHistoryKeyword = "history"
+        browserHistoryResultMode = "keyword"
+        clipboardFastAppendEnabled = false
+        clipboardFastAppendSeparator = "newline"
+        clipboardFastAppendPlaySound = true
         terminalPrefix = ">"
         terminalCustomScript = ""
         uaShowRightArrow = true
@@ -478,7 +509,11 @@ public struct Preferences: Codable, Equatable, Sendable {
         case fileClearBufferAfterAction, fileBufferTimeoutMinutes, fileCustomHomeFolder
         case fileEscapePathForTerminal, fileRunAppleScriptsInsteadOfOpening
         case fileUseTypeIconsForExternal, fileTouchFolders, fileTouchAliases
-        case calculatorAdvanced
+        case calculatorAdvanced, calculatorUseGroupingSeparator
+        case dictionarySpellEnabled, dictionarySpellKeyword
+        case firefoxBookmarks, arcBookmarks, braveBookmarks, edgeBookmarks
+        case browserHistoryEnabled, browserHistoryKeyword, browserHistoryResultMode
+        case clipboardFastAppendEnabled, clipboardFastAppendSeparator, clipboardFastAppendPlaySound
     }
 
     /// Decodes older saved state: every key is optional and falls back to the
@@ -603,9 +638,22 @@ public struct Preferences: Codable, Equatable, Sendable {
         fileTouchFolders = value(.fileTouchFolders, d.fileTouchFolders)
         fileTouchAliases = value(.fileTouchAliases, d.fileTouchAliases)
         calculatorAdvanced = value(.calculatorAdvanced, d.calculatorAdvanced)
+        calculatorUseGroupingSeparator = value(.calculatorUseGroupingSeparator, d.calculatorUseGroupingSeparator)
         dictionaryDefineEnabled = value(.dictionaryDefineEnabled, d.dictionaryDefineEnabled)
         dictionaryDefineKeyword = value(.dictionaryDefineKeyword, d.dictionaryDefineKeyword)
         dictionaryPasteOnAction = value(.dictionaryPasteOnAction, d.dictionaryPasteOnAction)
+        dictionarySpellEnabled = value(.dictionarySpellEnabled, d.dictionarySpellEnabled)
+        dictionarySpellKeyword = value(.dictionarySpellKeyword, d.dictionarySpellKeyword)
+        firefoxBookmarks = value(.firefoxBookmarks, d.firefoxBookmarks)
+        arcBookmarks = value(.arcBookmarks, d.arcBookmarks)
+        braveBookmarks = value(.braveBookmarks, d.braveBookmarks)
+        edgeBookmarks = value(.edgeBookmarks, d.edgeBookmarks)
+        browserHistoryEnabled = value(.browserHistoryEnabled, d.browserHistoryEnabled)
+        browserHistoryKeyword = value(.browserHistoryKeyword, d.browserHistoryKeyword)
+        browserHistoryResultMode = value(.browserHistoryResultMode, d.browserHistoryResultMode)
+        clipboardFastAppendEnabled = value(.clipboardFastAppendEnabled, d.clipboardFastAppendEnabled)
+        clipboardFastAppendSeparator = value(.clipboardFastAppendSeparator, d.clipboardFastAppendSeparator)
+        clipboardFastAppendPlaySound = value(.clipboardFastAppendPlaySound, d.clipboardFastAppendPlaySound)
         terminalPrefix = value(.terminalPrefix, d.terminalPrefix)
         terminalCustomScript = value(.terminalCustomScript, d.terminalCustomScript)
         uaShowRightArrow = value(.uaShowRightArrow, d.uaShowRightArrow)
@@ -709,18 +757,21 @@ public struct Snippet: Codable, Equatable, Sendable, Identifiable {
     public var text: String
     public var autoExpand: Bool
     public var collection: String
+    /// Original RTF flavor. Missing on snippets saved before rich text.
+    public var rtf: Data?
 
-    public init(id: UUID = UUID(), name: String, keyword: String, text: String, autoExpand: Bool = true, collection: String = "") {
+    public init(id: UUID = UUID(), name: String, keyword: String, text: String, autoExpand: Bool = true, collection: String = "", rtf: Data? = nil) {
         self.id = id
         self.name = name
         self.keyword = keyword
         self.text = text
         self.autoExpand = autoExpand
         self.collection = collection
+        self.rtf = rtf
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, keyword, text, autoExpand, collection
+        case id, name, keyword, text, autoExpand, collection, rtf
     }
 
     public init(from decoder: Decoder) throws {
@@ -731,6 +782,7 @@ public struct Snippet: Codable, Equatable, Sendable, Identifiable {
         text = try container.decode(String.self, forKey: .text)
         autoExpand = try container.decodeIfPresent(Bool.self, forKey: .autoExpand) ?? true
         collection = try container.decodeIfPresent(String.self, forKey: .collection) ?? ""
+        rtf = try container.decodeIfPresent(Data.self, forKey: .rtf)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -741,6 +793,7 @@ public struct Snippet: Codable, Equatable, Sendable, Identifiable {
         try container.encode(text, forKey: .text)
         try container.encode(autoExpand, forKey: .autoExpand)
         try container.encode(collection, forKey: .collection)
+        try container.encodeIfPresent(rtf, forKey: .rtf)
     }
 }
 
@@ -875,6 +928,23 @@ public struct SettingRecord: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+/// A browser bookmark or history visit supplied by the app.
+public struct BookmarkRecord: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var title: String
+    public var url: String
+    public var source: String
+    public var lastVisited: Date?
+
+    public init(id: String, title: String, url: String, source: String, lastVisited: Date? = nil) {
+        self.id = id
+        self.title = title
+        self.url = url
+        self.source = source
+        self.lastVisited = lastVisited
+    }
+}
+
 public struct LinkRecord: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var title: String
@@ -913,8 +983,10 @@ public struct SearchResult: Equatable, Sendable, Identifiable {
     /// Small icon drawn at the top-right of a launcher row. Empty hides it.
     public var badge: String
     public var badgeName: String
+    /// When true, ranking ignores latching, per-query weights and selection frecency.
+    public var skipsKnowledge: Bool
 
-    public init(id: String, title: String, subtitle: String, icon: String, kind: String, payload: String, category: String, score: Double, tier: Int = 0, badge: String = "", badgeName: String = "") {
+    public init(id: String, title: String, subtitle: String, icon: String, kind: String, payload: String, category: String, score: Double, tier: Int = 0, badge: String = "", badgeName: String = "", skipsKnowledge: Bool = false) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
@@ -926,6 +998,7 @@ public struct SearchResult: Equatable, Sendable, Identifiable {
         self.tier = tier
         self.badge = badge
         self.badgeName = badgeName
+        self.skipsKnowledge = skipsKnowledge
     }
 }
 
@@ -944,6 +1017,10 @@ public struct SearchContext: Sendable {
     public var opItems: [AppRecord]
     public var knowledge: [String: String]
     public var selections: [String: SelectionStat]
+    /// Per-query selection stats. The outer key is the folded query.
+    public var queryWeights: [String: [String: SelectionStat]]
+    public var spellSuggestions: [String]
+    public var browserHistory: [BookmarkRecord]
     public var now: Date
     public var forcedResults: [SearchResult]?
     /// Prepared match keys. Search refreshes a copy against the records above, so
@@ -964,6 +1041,9 @@ public struct SearchContext: Sendable {
         opItems: [AppRecord] = [],
         knowledge: [String: String] = [:],
         selections: [String: SelectionStat] = [:],
+        queryWeights: [String: [String: SelectionStat]] = [:],
+        spellSuggestions: [String] = [],
+        browserHistory: [BookmarkRecord] = [],
         now: Date = Date(),
         forcedResults: [SearchResult]? = nil,
         index: SearchIndex? = nil
@@ -981,6 +1061,9 @@ public struct SearchContext: Sendable {
         self.opItems = opItems
         self.knowledge = knowledge
         self.selections = selections
+        self.queryWeights = queryWeights
+        self.spellSuggestions = spellSuggestions
+        self.browserHistory = browserHistory
         self.now = now
         self.forcedResults = forcedResults
         self.index = index

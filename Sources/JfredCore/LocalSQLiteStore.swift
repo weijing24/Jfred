@@ -256,6 +256,54 @@ public final class LocalSQLiteStore: @unchecked Sendable {
         _ = insertSelection(itemID, stat, replace: true)
     }
 
+    /// Per-query selection counts. The outer key is the stored query text.
+    public func loadQueryWeights() -> [String: [String: SelectionStat]] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let statement = prepare("SELECT query, item_id, count, last_selected FROM query_weights") else { return [:] }
+        defer { sqlite3_finalize(statement) }
+        var map: [String: [String: SelectionStat]] = [:]
+        while sqlite3_step(statement) == SQLITE_ROW {
+            let query = columnText(statement, 0)
+            let id = columnText(statement, 1)
+            let count = Int(sqlite3_column_int64(statement, 2))
+            let date = Date(timeIntervalSinceReferenceDate: sqlite3_column_double(statement, 3))
+            var bucket = map[query] ?? [:]
+            bucket[id] = SelectionStat(count: count, lastSelected: date)
+            map[query] = bucket
+        }
+        return map
+    }
+
+    public func recordQueryWeight(query: String, itemID: String, stat: SelectionStat) {
+        lock.lock()
+        defer { lock.unlock() }
+        _ = insertQueryWeight(query, itemID, stat, replace: true)
+    }
+
+    public func replaceQueryWeights(_ map: [String: [String: SelectionStat]]) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard begin() else { return }
+        if !execUnlocked("DELETE FROM query_weights") {
+            _ = execUnlocked("ROLLBACK")
+            return
+        }
+        for (query, items) in map {
+            for (id, stat) in items where !insertQueryWeight(query, id, stat, replace: true) {
+                _ = execUnlocked("ROLLBACK")
+                return
+            }
+        }
+        _ = execUnlocked("COMMIT")
+    }
+
+    public func clearQueryWeights() {
+        lock.lock()
+        defer { lock.unlock() }
+        _ = execUnlocked("DELETE FROM query_weights")
+    }
+
     /// Imports legacy `clips.json` files and embedded state. Existing rows win.
     /// Repeated calls insert nothing new and never delete the legacy files.
     @discardableResult
@@ -323,6 +371,15 @@ public final class LocalSQLiteStore: @unchecked Sendable {
                 item_id TEXT PRIMARY KEY,
                 count INTEGER NOT NULL,
                 last_selected REAL NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS query_weights (
+                query TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                count INTEGER NOT NULL,
+                last_selected REAL NOT NULL,
+                PRIMARY KEY (query, item_id)
             )
             """,
             """
@@ -418,6 +475,19 @@ public final class LocalSQLiteStore: @unchecked Sendable {
         bindText(statement, 1, id)
         sqlite3_bind_int64(statement, 2, Int64(stat.count))
         sqlite3_bind_double(statement, 3, stat.lastSelected.timeIntervalSinceReferenceDate)
+        guard sqlite3_step(statement) == SQLITE_DONE else { return false }
+        return sqlite3_changes(db) > 0
+    }
+
+    @discardableResult
+    private func insertQueryWeight(_ query: String, _ id: String, _ stat: SelectionStat, replace: Bool) -> Bool {
+        let verb = replace ? "INSERT OR REPLACE" : "INSERT OR IGNORE"
+        guard let statement = prepare("\(verb) INTO query_weights (query, item_id, count, last_selected) VALUES (?, ?, ?, ?)") else { return false }
+        defer { sqlite3_finalize(statement) }
+        bindText(statement, 1, query)
+        bindText(statement, 2, id)
+        sqlite3_bind_int64(statement, 3, Int64(stat.count))
+        sqlite3_bind_double(statement, 4, stat.lastSelected.timeIntervalSinceReferenceDate)
         guard sqlite3_step(statement) == SQLITE_DONE else { return false }
         return sqlite3_changes(db) > 0
     }

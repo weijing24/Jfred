@@ -32,11 +32,6 @@ enum Seed {
     }
 }
 
-private struct ScriptFilterRun: Sendable {
-    var rows: [SearchResult]
-    var result: WorkflowScriptFilterResult
-}
-
 @MainActor
 @Observable
 final class AppModel {
@@ -45,10 +40,17 @@ final class AppModel {
     var preferences = Preferences() { didSet { unsavedSections.insert(.main) } }
     var workflows: [Workflow] = [] { didSet { unsavedSections.insert(.main) } }
     var snippets: [Snippet] = [] { didSet { unsavedSections.insert(.main) } }
-    var clips: [ClipItem] = [] { didSet { unsavedSections.insert(.clips) } }
+    var clips: [ClipItem] {
+        get { clipboardCoordinator.clips }
+        set { clipboardCoordinator.updateFromBinding(newValue) }
+    }
     var usage: [UsageEvent] = [] { didSet { unsavedSections.insert(.usage) } }
     var knowledge: [String: String] = [:] { didSet { unsavedSections.insert(.main) } }
     var selections: [String: SelectionStat] = [:] { didSet { unsavedSections.insert(.main) } }
+    /// Per-query selection counts, keyed by the folded query. Loaded from SQLite.
+    var queryWeights: [String: [String: SelectionStat]] = [:]
+    /// Browser history rows for the current search. Loaded off the main actor.
+    var browserHistory: [BookmarkRecord] = []
     var apps: [AppRecord] = []
     var links: [LinkRecord] = []
     var actionsTab = "General"
@@ -65,17 +67,29 @@ final class AppModel {
     var debugPaused = false
     var showThemeEditor = false
     var helpQuery = ""
-    var selectionHotkeyWarning = ""
-    var clipboardHotkeyWarning = ""
-    var actionPanelVisible = false
-    var actionIndex = 0
-    var launcherActions: [LauncherAction] = []
-    private var actionRoot: [LauncherAction] = []
-    private var actionDrilled = false
+    var selectionHotkeyWarning: String {
+        get { hotkeyCoordinator.selectionHotkeyWarning }
+        set { hotkeyCoordinator.selectionHotkeyWarning = newValue }
+    }
+    var clipboardHotkeyWarning: String {
+        get { hotkeyCoordinator.clipboardHotkeyWarning }
+        set { hotkeyCoordinator.clipboardHotkeyWarning = newValue }
+    }
+    var actionPanelVisible: Bool {
+        get { universalActionsCoordinator.actionPanelVisible }
+        set { universalActionsCoordinator.actionPanelVisible = newValue }
+    }
+    var actionIndex: Int {
+        get { universalActionsCoordinator.actionIndex }
+        set { universalActionsCoordinator.actionIndex = newValue }
+    }
+    var launcherActions: [LauncherAction] {
+        get { universalActionsCoordinator.launcherActions }
+        set { universalActionsCoordinator.launcherActions = newValue }
+    }
     var opItems: [AppRecord] = []
     /// Prepared match keys for apps, links, snippets and the other searchable
     /// records. Refreshed before each search; only changed sections rebuild.
-    @ObservationIgnored private var searchIndex = SearchIndex()
     private(set) var updatePhase: UpdatePhase = .idle
     private(set) var pendingUpdate: UpdateRelease?
     private(set) var updateNotes = ""
@@ -107,9 +121,18 @@ final class AppModel {
     var results: [SearchResult] = []
     var selection = 0
     var launcherVisible = false
-    var fileBuffer: [SearchResult] = []
-    var hotkeyWarning = ""
-    var hotkeyFieldFocused = false
+    var fileBuffer: [SearchResult] {
+        get { universalActionsCoordinator.fileBuffer }
+        set { universalActionsCoordinator.fileBuffer = newValue }
+    }
+    var hotkeyWarning: String {
+        get { hotkeyCoordinator.hotkeyWarning }
+        set { hotkeyCoordinator.hotkeyWarning = newValue }
+    }
+    var hotkeyFieldFocused: Bool {
+        get { hotkeyCoordinator.hotkeyFieldFocused }
+        set { hotkeyCoordinator.hotkeyFieldFocused = newValue }
+    }
     var debugLine = "Debugger Stopped"
     var prefsQuery = ""
     var fileSearchTab = "Search"
@@ -157,37 +180,21 @@ final class AppModel {
         }
     }
 
-    private var generation = 0
-    /// The Spotlight file lookup for the current query, if one is running.
-    @ObservationIgnored private var fileSearchTask: Task<Void, Never>?
-    /// Script Filter runs: the one in flight, a query waiting for it, and the
-    /// delay before the newest query. At most one script runs at a time.
-    @ObservationIgnored private var scriptQueue = ScriptFilterQueue<WorkflowMatch>()
-    @ObservationIgnored private var scriptRuns: [Int: Task<Void, Never>] = [:]
-    @ObservationIgnored private var scriptDelay: Task<Void, Never>?
-    @ObservationIgnored private var typingCadence = TypingCadence()
-    /// The query last counted as a keystroke by `typingCadence`.
-    @ObservationIgnored private var cadenceQuery = ""
-    /// Short-lived Script Filter results keyed by "workflowID|inputID|argument".
-    private var scriptFilterCache: [String: ScriptFilterCacheBox] = [:]
-    /// Last Script Filter document, so a held modifier chord can redraw subtitles.
-    private var lastScriptResult: (match: WorkflowMatch, result: WorkflowScriptFilterResult)?
-    /// Alfred `rerun` timer for the active Script Filter. Cancelled on query, input, or hide.
-    @ObservationIgnored private var scriptRerun: Task<Void, Never>?
-    /// Modifiers held in the launcher, passed through to workflow item mods.
-    private var workflowModifiers: WorkflowModifier = .none
     /// "Searching…" or "Running…" while a file search or Script Filter is
     /// pending; the launcher shows a spinner in the query field.
     private(set) var searchingSubtitle: String?
-    /// Query string last written into `results`. Selection resets only when it changes.
-    private var renderedQuery = ""
     private var historyCursor: Int?
     private var fromHistory = false
-    private var clipChange = 0
-    private var fileBufferLastUsed: Date?
-    private var workflowHotkeyIDs: [UInt32] = []
     /// Hotkeys that failed to register, shown in the Workflows pane.
-    var workflowHotkeyWarnings: [String] = []
+    var workflowHotkeyWarnings: [String] {
+        get { hotkeyCoordinator.workflowHotkeyWarnings }
+        set { hotkeyCoordinator.workflowHotkeyWarnings = newValue }
+    }
+    @ObservationIgnored let hotkeyCoordinator = HotkeyCoordinator()
+    @ObservationIgnored let universalActionsCoordinator = UniversalActionsCoordinator()
+    @ObservationIgnored let clipboardCoordinator = ClipboardCoordinator()
+    @ObservationIgnored let workflowCoordinator = WorkflowCoordinator()
+    @ObservationIgnored let searchCoordinator = SearchCoordinator()
     private var previousApp: NSRunningApplication?
     /// Bumped whenever the launcher is shown, hidden or given a transient
     /// item, so work that finishes later can tell the user has moved on.
@@ -203,6 +210,55 @@ final class AppModel {
     private var didStart = false
     private var suppressPrompts: Bool {
         ProcessInfo.processInfo.environment["JLFRED_LOCAL_NO_PROMPTS"] == "1"
+    }
+
+    init() {
+        wireCoordinators()
+    }
+
+    private func wireCoordinators() {
+        hotkeyCoordinator.host = self
+        universalActionsCoordinator.host = self
+        if let live = universalActionsCoordinator.fileActions as? LiveFileActionPerformer {
+            live.services = LiveFileActionPerformer.Services(
+                escapePathForTerminal: { [weak self] in self?.preferences.fileEscapePathForTerminal ?? false },
+                hideLauncher: { [weak self] reactivate in self?.hideLauncher(reactivate: reactivate) },
+                resignDialog: { [weak self] in self?.resignLauncherForDialog() },
+                writeClipboard: { [weak self] text in self?.writeClipboard(text) },
+                browse: { [weak self] path in
+                    guard let self else { return }
+                    self.universalActionsCoordinator.closeActions()
+                    self.fromHistory = true
+                    self.query = path
+                },
+                runTerminal: { [weak self] command in self?.runInTerminal(command) }
+            )
+        }
+        clipboardCoordinator.onClipsEdited = { [weak self] in
+            self?.unsavedSections.insert(.clips)
+            self?.scheduleSave()
+        }
+        workflowCoordinator.host = self
+        searchCoordinator.host = self
+        workflowCoordinator.onChange = { [weak self] in
+            self?.searchCoordinator.republish()
+            self?.refreshSearching()
+        }
+        searchCoordinator.onRefreshSearching = { [weak self] in
+            self?.refreshSearching()
+        }
+        searchCoordinator.syncWorkflows = { [weak self] matches, delay in
+            self?.workflowCoordinator.sync(matches, automaticDelay: delay)
+        }
+        searchCoordinator.workflowRows = { [weak self] in
+            self?.workflowCoordinator.displayRows ?? []
+        }
+        searchCoordinator.workflowScriptBusy = { [weak self] in
+            self?.workflowCoordinator.scriptBusy ?? false
+        }
+        searchCoordinator.workflowFileBusy = { [weak self] in
+            self?.workflowCoordinator.fileBusy ?? false
+        }
     }
 
     func start() {
@@ -225,11 +281,12 @@ final class AppModel {
         IndexWatch.shared.start(preferences: preferences) { [weak self] in
             self?.reindex()
         }
-        clipChange = NSPasteboard.general.changeCount
+        clipboardCoordinator.clipChange = NSPasteboard.general.changeCount
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.pollClipboard()
-                self?.pruneFileBuffer()
+                guard let self else { return }
+                self.clipboardCoordinator.poll(preferences: self.preferences)
+                self.pruneFileBuffer()
             }
         }
         if !suppressPrompts {
@@ -241,127 +298,15 @@ final class AppModel {
     }
 
     func scheduleSearch() {
-        generation += 1
-        let token = generation
-        if query != cadenceQuery {
-            cadenceQuery = query
-            typingCadence.keystroke(at: ProcessInfo.processInfo.systemUptime)
-        }
-        cancelFileSearch()
-        if let browser = fileBrowserResults(query) {
-            stopScriptFilter()
-            publishResults(browser)
-            return
-        }
-        if transientItem != nil {
-            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                stopScriptFilter()
-                return
-            }
-            transientItem = nil
-        }
-        if fromHistory {
-            fromHistory = false
-        } else {
-            historyCursor = nil
-        }
-        let raw = query
-        let disabledBuiltins = Set(workflows.compactMap { workflow -> String? in
-            guard let builtin = workflow.builtin, !workflow.enabled else { return nil }
-            return builtin
-        })
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        var context = makeContext(files: [], definition: nil, forced: nil)
-        searchIndex.refresh(for: context)
-        context.index = searchIndex
-        let useWorkflows = !raw.hasPrefix(" ") && !trimmed.hasPrefix(">")
-        if useWorkflows, let match = WorkflowRuntime.match(in: workflows, query: trimmed, disabledBuiltins: disabledBuiltins) {
-            if match.input.kind == .scriptFilter {
-                scheduleScriptFilter(match)
-                return
-            }
-            stopScriptFilter()
-            if match.input.kind == .fileFilter {
-                scheduleFileFilter(match, token: token)
-                return
-            }
-            if match.input.kind == .listFilter {
-                runListFilter(match, token: token)
-                return
-            }
-            if let row = WorkflowRuntime.directRow(for: match) {
-                publishResults([row])
-                return
-            }
-        }
-        stopScriptFilter()
-
-        guard let fileQuery = Search.fileQuery(raw: raw, preferences: context.preferences) else {
-            publishResults(Search.results(for: raw, context: context))
-            guard let word = Search.wantsDefinition(raw: raw), context.preferences.dictionaryEnabled else { return }
-            let job = Task.detached { DictionaryLookup.define(word) }
-            Task {
-                let definition = await job.value
-                guard token == self.generation, let definition else { return }
-                var enriched = context
-                enriched.definition = definition
-                self.publishResults(Search.results(for: raw, context: enriched))
-            }
-            return
-        }
-
-        if fileQuery.text.isEmpty {
-            // Only the prefix or keyword so far: show the hint row.
-            publishResults(Search.results(for: raw, context: context))
-            return
-        }
-        // Keep existing rows while the file lookup runs. Only show a
-        // placeholder when there is nothing on screen yet.
-        if results.isEmpty {
-            publishResults([statusRow(id: "search:pending", title: "Searching…", subtitle: trimmed, icon: "symbol:magnifyingglass", category: "navigation")])
-        }
-        let preferences = context.preferences
-        // A one- or two-letter name prefix is slow in Spotlight until cached.
-        // Wait briefly so a prefix typed on the way to a longer query never
-        // starts one.
-        let delay = fileQuery.launchDelay
-        fileSearchTask = Task {
-            if delay > 0 {
-                try? await Task.sleep(for: .seconds(delay))
-                guard token == self.generation, !Task.isCancelled else { return }
-            }
-            // A newer keystroke stops this query inside SpotlightSearch and
-            // makes `search` return nil.
-            guard let hits = await SpotlightSearch.shared.search(fileQuery, preferences: preferences) else { return }
-            guard token == self.generation, !Task.isCancelled else { return }
-            var found = context
-            found.files = hits
-            let working = found
-            let rows = await Task.detached { Search.results(for: raw, context: working) }.value
-            guard token == self.generation, !Task.isCancelled else { return }
-            self.fileSearchTask = nil
-            self.refreshSearching()
-            self.publishResults(rows)
-        }
-        refreshSearching()
+        searchCoordinator.schedule()
     }
 
-    /// Stops a running Spotlight file query whose rows nobody will see.
-    private func cancelFileSearch() {
-        guard let task = fileSearchTask else { return }
-        task.cancel()
-        fileSearchTask = nil
-        SpotlightSearch.shared.cancel()
-        refreshSearching()
-    }
-
-    /// "Searching…" while a Spotlight query runs or waits to start, "Running…"
-    /// while a Script Filter runs or waits; nil when nothing is pending.
+    /// "Searching…" while a Spotlight query runs, "Running…" while a Script Filter runs.
     private func refreshSearching() {
         let subtitle: String?
-        if scriptQueue.isBusy {
+        if workflowCoordinator.scriptBusy {
             subtitle = "Running…"
-        } else if fileSearchTask != nil {
+        } else if searchCoordinator.searching || searchCoordinator.fileBusy || workflowCoordinator.fileBusy {
             subtitle = "Searching…"
         } else {
             subtitle = nil
@@ -369,293 +314,8 @@ final class AppModel {
         if searchingSubtitle != subtitle { searchingSubtitle = subtitle }
     }
 
-    private struct ScriptFilterCacheBox {
-        var date: Date
-        var rows: [SearchResult]
-        var result: WorkflowScriptFilterResult?
-        var seconds: Double
-        var looseReload: Bool
-    }
-
-    private enum ScriptFilterCacheHit {
-        case fresh(rows: [SearchResult], result: WorkflowScriptFilterResult?)
-        case stale(rows: [SearchResult], result: WorkflowScriptFilterResult?)
-    }
-
-    private static func scriptFilterCacheKey(_ match: WorkflowMatch) -> String {
-        "\(match.workflow.id.uuidString)|\(match.input.id.uuidString)|\(match.invocation.argument)"
-    }
-
-    private func cachedScriptFilter(_ match: WorkflowMatch) -> ScriptFilterCacheHit? {
-        guard let cached = scriptFilterCache[Self.scriptFilterCacheKey(match)] else { return nil }
-        let age = Date().timeIntervalSince(cached.date)
-        if age < cached.seconds {
-            return .fresh(rows: cached.rows, result: cached.result)
-        }
-        if cached.looseReload {
-            return .stale(rows: cached.rows, result: cached.result)
-        }
-        return nil
-    }
-
-    private func cacheScriptFilterRows(_ rows: [SearchResult], for match: WorkflowMatch, result: WorkflowScriptFilterResult? = nil) {
-        let key = Self.scriptFilterCacheKey(match)
-        let seconds: Double
-        let loose: Bool
-        if let cache = result?.cache {
-            guard cache.seconds > 0 else {
-                scriptFilterCache[key] = nil
-                return
-            }
-            seconds = cache.seconds
-            loose = cache.looseReload
-        } else {
-            seconds = 8
-            loose = false
-        }
-        scriptFilterCache[key] = ScriptFilterCacheBox(date: Date(), rows: rows, result: result, seconds: seconds, looseReload: loose)
-        if scriptFilterCache.count > 40 {
-            let trimmed = scriptFilterCache.sorted { $0.value.date > $1.value.date }.prefix(24)
-            scriptFilterCache = Dictionary(uniqueKeysWithValues: trimmed.map { ($0.key, $0.value) })
-        }
-    }
-
-    /// Queues a Script Filter run for the current query, following the
-    /// object's Run Behaviour (see `ScriptFilterRunBehaviour`).
-    private func scheduleScriptFilter(_ match: WorkflowMatch, ignoreCache: Bool = false) {
-        cancelScriptRerun()
-        let request = ScriptFilterQueue<WorkflowMatch>.Request(
-            filter: "\(match.workflow.id.uuidString)|\(match.input.id.uuidString)",
-            argument: match.invocation.argument,
-            behaviour: ScriptFilterRunBehaviour(config: match.input.config),
-            payload: match
-        )
-        if !ignoreCache, let cached = cachedScriptFilter(match) {
-            switch cached {
-            case .fresh(let rows, let result):
-                performScriptCommands(scriptQueue.answer(request))
-                noteScriptResult(match, result: result)
-                publishResults(orderedScriptRows(rows))
-                if let result { armScriptRerun(match, result: result) }
-                refreshSearching()
-                return
-            case .stale(let rows, let result):
-                noteScriptResult(match, result: result)
-                publishResults(orderedScriptRows(rows))
-            }
-        }
-        // Keep the previous list visible; the busy indicator shows the run.
-        if results.isEmpty {
-            publishResults([statusRow(id: "run:pending", title: match.invocation.keyword, subtitle: "Running…", icon: match.workflow.resolvedIcon(objectUID: match.input.alfredUID).resource, category: "action")])
-        }
-        performScriptCommands(scriptQueue.submit(request, automaticDelay: typingCadence.delay))
-        refreshSearching()
-    }
-
-    private func performScriptCommands(_ commands: [ScriptFilterQueue<WorkflowMatch>.Command]) {
-        for command in commands {
-            switch command {
-            case .terminate(let id):
-                // Cancelling the task terminates the script's processes.
-                scriptRuns.removeValue(forKey: id)?.cancel()
-            case .wait(let seconds, let ticket):
-                scriptDelay?.cancel()
-                scriptDelay = nil
-                if seconds <= 0 {
-                    performScriptCommands(scriptQueue.fire(ticket: ticket))
-                } else {
-                    scriptDelay = Task { [weak self] in
-                        try? await Task.sleep(for: .seconds(seconds))
-                        guard !Task.isCancelled, let self else { return }
-                        self.scriptDelay = nil
-                        self.performScriptCommands(self.scriptQueue.fire(ticket: ticket))
-                        self.refreshSearching()
-                    }
-                }
-            case .launch(let id, let request):
-                launchScriptFilter(id, match: request.payload)
-            }
-        }
-    }
-
-    private func launchScriptFilter(_ id: Int, match: WorkflowMatch) {
-        scriptRuns[id] = Task { [weak self] in
-            let ran = await Self.scriptFilterRows(match)
-            guard let self, !Task.isCancelled, let ran else { return }
-            self.finishScriptFilter(id, match: match, run: ran)
-        }
-    }
-
-    /// Runs the script and builds its rows off the main thread. Nil when the
-    /// run was cancelled.
-    nonisolated private static func scriptFilterRows(_ match: WorkflowMatch) async -> ScriptFilterRun? {
-        let ran = await WorkflowRuntime.engine(for: match.workflow).results(for: match.invocation)
-        if Task.isCancelled { return nil }
-        let result = ran ?? WorkflowScriptFilterResult(items: [])
-        if result.items.isEmpty {
-            let icon = match.workflow.resolvedIcon(objectUID: match.input.alfredUID).resource
-            let empty = SearchResult(id: "run:empty", title: "No matches", subtitle: match.invocation.keyword, icon: icon, kind: "text", payload: "", category: "action", score: 1)
-            return ScriptFilterRun(rows: [empty], result: result)
-        }
-        return ScriptFilterRun(rows: WorkflowRuntime.rows(for: match, result: result), result: result)
-    }
-
-    private func finishScriptFilter(_ id: Int, match: WorkflowMatch, run: ScriptFilterRun) {
-        scriptRuns[id] = nil
-        let (outcome, commands) = scriptQueue.finish(runID: id)
-        switch outcome {
-        case .current, .interim:
-            cacheScriptFilterRows(run.rows, for: match, result: run.result)
-            noteScriptResult(match, result: run.result)
-            publishResults(orderedScriptRows(run.rows))
-            armScriptRerun(match, result: run.result)
-        case .stale:
-            cacheScriptFilterRows(run.rows, for: match, result: run.result)
-        case .unknown:
-            break
-        }
-        performScriptCommands(commands)
-        refreshSearching()
-    }
-
-    /// Terminates the Script Filter run in flight and drops waiting queries.
-    private func stopScriptFilter() {
-        cancelScriptRerun()
-        lastScriptResult = nil
-        scriptDelay?.cancel()
-        scriptDelay = nil
-        performScriptCommands(scriptQueue.reset())
-        for task in scriptRuns.values { task.cancel() }
-        scriptRuns.removeAll()
-        refreshSearching()
-    }
-
-    private func noteScriptResult(_ match: WorkflowMatch, result: WorkflowScriptFilterResult?) {
-        guard let result else { return }
-        lastScriptResult = (match, result)
-    }
-
-    private func armScriptRerun(_ match: WorkflowMatch, result: WorkflowScriptFilterResult) {
-        cancelScriptRerun()
-        guard let rerun = result.rerun, match.input.kind == .scriptFilter else { return }
-        let delay = min(5.0, max(0.1, rerun))
-        let token = generation
-        let inputID = match.input.id
-        scriptRerun = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
-            guard let self, !Task.isCancelled, self.launcherVisible, token == self.generation else { return }
-            guard self.lastScriptResult?.match.input.id == inputID else { return }
-            self.scheduleScriptFilter(match, ignoreCache: true)
-        }
-    }
-
-    private func cancelScriptRerun() {
-        scriptRerun?.cancel()
-        scriptRerun = nil
-    }
-
-    /// File Filter keywords search Spotlight, then run the graph from the selected file.
-    private func scheduleFileFilter(_ match: WorkflowMatch, token: Int) {
-        let spec = FileFilterSpec(object: match.input, query: match.invocation.argument)
-        if results.isEmpty {
-            publishResults([statusRow(id: "search:pending", title: match.invocation.keyword, subtitle: "Searching…", icon: match.workflow.resolvedIcon(objectUID: match.input.alfredUID).resource, category: "action")])
-        }
-        fileSearchTask = Task { [weak self] in
-            guard let urls = await SpotlightSearch.shared.searchFileFilter(spec) else { return }
-            guard let self, token == self.generation, !Task.isCancelled else { return }
-            let items = FileFilterQuery.items(spec: spec, urls: urls)
-            let result = WorkflowScriptFilterResult(items: items)
-            let rows: [SearchResult]
-            if items.isEmpty {
-                let icon = match.workflow.resolvedIcon(objectUID: match.input.alfredUID).resource
-                rows = [self.statusRow(id: "run:empty", title: "No matches", subtitle: match.invocation.keyword, icon: icon, category: "action")]
-            } else {
-                rows = WorkflowRuntime.rows(for: match, result: result, modifier: self.workflowModifiers)
-            }
-            self.fileSearchTask = nil
-            self.refreshSearching()
-            self.publishResults(rows)
-        }
-        refreshSearching()
-    }
-
     func setWorkflowModifiers(_ flags: NSEvent.ModifierFlags) {
-        let next = Self.workflowModifier(flags)
-        guard next != workflowModifiers else { return }
-        workflowModifiers = next
-        guard launcherVisible, let last = lastScriptResult else { return }
-        let rows = WorkflowRuntime.rows(for: last.match, result: last.result, modifier: next)
-        guard !rows.isEmpty else { return }
-        publishResults(orderedScriptRows(rows))
-    }
-
-    private static func workflowModifier(_ flags: NSEvent.ModifierFlags) -> WorkflowModifier {
-        var raw = 0
-        if flags.contains(.command) { raw |= WorkflowModifier.command.rawValue }
-        if flags.contains(.option) { raw |= WorkflowModifier.option.rawValue }
-        if flags.contains(.control) { raw |= WorkflowModifier.control.rawValue }
-        if flags.contains(.shift) { raw |= WorkflowModifier.shift.rawValue }
-        return WorkflowModifier(rawValue: raw)
-    }
-
-    private func skipsKnowledge(_ item: SearchResult) -> Bool {
-        guard item.kind == "workflow", let payload = WorkflowRunPayload.decode(item.payload) else { return false }
-        return payload.item?.skipsKnowledge == true
-    }
-
-    /// Usage can reorder Script Filter rows. Items with `skipknowledge` stay put.
-    private func orderedScriptRows(_ rows: [SearchResult]) -> [SearchResult] {
-        var slots: [Int] = []
-        var movable: [SearchResult] = []
-        for (index, row) in rows.enumerated() where !skipsKnowledge(row) {
-            slots.append(index)
-            movable.append(row)
-        }
-        guard movable.contains(where: { (selections[$0.id]?.count ?? 0) > 0 }) else { return rows }
-        let ranked = movable.enumerated().sorted { lhs, rhs in
-            let left = selections[lhs.element.id]?.count ?? 0
-            let right = selections[rhs.element.id]?.count ?? 0
-            if left != right { return left > right }
-            return lhs.offset < rhs.offset
-        }.map(\.element)
-        var copy = rows
-        for (slot, row) in zip(slots, ranked) {
-            copy[slot] = row
-        }
-        return copy
-    }
-
-    /// List Filters filter a fixed list; nothing to queue or terminate.
-    private func runListFilter(_ match: WorkflowMatch, token: Int) {
-        if case .fresh(let rows, _)? = cachedScriptFilter(match) {
-            publishResults(rows)
-            return
-        }
-        Task {
-            guard let ran = await Self.scriptFilterRows(match), token == self.generation else { return }
-            self.cacheScriptFilterRows(ran.rows, for: match, result: ran.result)
-            self.publishResults(ran.rows)
-        }
-    }
-
-    private func statusRow(id: String, title: String, subtitle: String, icon: String, category: String) -> SearchResult {
-        SearchResult(id: id, title: title, subtitle: subtitle, icon: icon, kind: "text", payload: "", category: category, score: 1)
-    }
-
-    private func fileBrowserResults(_ raw: String) -> [SearchResult]? {
-        guard let entries = FileBrowser.entries(for: raw) else { return nil }
-        return entries.map { entry in
-            SearchResult(
-                id: "browse:\(entry.path)",
-                title: entry.name,
-                subtitle: entry.path,
-                icon: entry.isDirectory ? "symbol:folder" : "file:\(entry.path)",
-                kind: entry.isDirectory ? "folder" : "file",
-                payload: entry.path,
-                category: "navigation",
-                score: 2
-            )
-        }
+        workflowCoordinator.setModifiers(flags)
     }
 
     func toggleLauncher() {
@@ -665,7 +325,7 @@ final class AppModel {
     func showLauncher() {
         launcherEpoch += 1
         transientItem = nil
-        typingCadence.beginSession()
+        searchCoordinator.beginSession()
         record(category: "hotkeys")
         previousApp = NSWorkspace.shared.frontmostApplication
         if previousApp?.bundleIdentifier == Bundle.main.bundleIdentifier { previousApp = nil }
@@ -676,8 +336,7 @@ final class AppModel {
             results = []
         }
         launcherVisible = true
-        actionPanelVisible = false
-        actionDrilled = false
+        universalActionsCoordinator.resetActionPanel()
         focusToken += 1
         SnippetExpander.shared.setSuspended(true)
         if previousApp != nil { sinkPreferencesBehindOtherApps() }
@@ -687,18 +346,16 @@ final class AppModel {
 
     func hideLauncher(reactivate: Bool) {
         launcherEpoch += 1
-        cancelFileSearch()
-        cancelScriptRerun()
-        stopScriptFilter()
+        searchCoordinator.cancel()
+        workflowCoordinator.stop()
         transientItem = nil
         launcherVisible = false
-        actionPanelVisible = false
-        actionDrilled = false
+        universalActionsCoordinator.resetActionPanel()
         if !preferences.showLatestQuery {
             query = ""
             results = []
             selection = 0
-            renderedQuery = ""
+            searchCoordinator.renderedQuery = ""
         }
         SnippetExpander.shared.setSuspended(false)
         launcher?.hide()
@@ -765,177 +422,28 @@ final class AppModel {
         }
     }
 
-    func showActions() {
-        guard results.indices.contains(selection) else { return }
-        var actions = actions(for: results[selection])
-        // Application file actions keep the fixed order, so ⌘1–⌘9 stay put.
-        if preferences.uaSortByUsage, results[selection].kind != "app" {
-            actions.sort { lhs, rhs in
-                let left = Int(knowledge["ua.\(lhs.kind.rawValue)"] ?? "") ?? 0
-                let right = Int(knowledge["ua.\(rhs.kind.rawValue)"] ?? "") ?? 0
-                return left > right
-            }
-        }
-        guard !actions.isEmpty else { return }
-        actionDrilled = false
-        actionRoot = actions
-        launcherActions = actions
-        actionPanelVisible = true
-        actionIndex = 0
-        launcher?.layout()
-    }
+    func showActions() { universalActionsCoordinator.showActions() }
 
     /// Right-click commands for a result, the same list the action panel shows.
     func contextActions(for item: SearchResult) -> [LauncherAction] {
-        actions(for: item)
+        universalActionsCoordinator.contextActions(for: item)
     }
 
     /// Runs one right-click command on the result at `index`.
     func performContext(_ action: LauncherAction, at index: Int) {
-        guard results.indices.contains(index) else { return }
-        selection = index
-        launcherActions = [action]
-        actionRoot = [action]
-        actionDrilled = false
-        actionIndex = 0
-        actionPanelVisible = true
-        commitAction(at: 0)
+        universalActionsCoordinator.performContext(action, at: index)
     }
 
-    func closeActions() {
-        guard actionPanelVisible else { return }
-        actionPanelVisible = false
-        actionDrilled = false
-        actionIndex = 0
-        launcher?.layout()
-    }
+    func closeActions() { universalActionsCoordinator.closeActions() }
 
-    func backActions() {
-        guard actionDrilled else {
-            closeActions()
-            return
-        }
-        actionDrilled = false
-        launcherActions = actionRoot
-        actionIndex = 0
-        launcher?.layout()
-    }
+    func backActions() { universalActionsCoordinator.backActions() }
 
-    func moveAction(_ delta: Int) {
-        guard actionPanelVisible, !launcherActions.isEmpty else { return }
-        actionIndex = (actionIndex + delta + launcherActions.count) % launcherActions.count
-    }
+    func moveAction(_ delta: Int) { universalActionsCoordinator.moveAction(delta) }
 
-    func commitAction(at index: Int? = nil) {
-        let index = index ?? actionIndex
-        guard actionPanelVisible, launcherActions.indices.contains(index), results.indices.contains(selection) else { return }
-        let item = results[selection]
-        let action = launcherActions[index]
-        switch action.kind {
-        case .recentDocuments:
-            noteActionUse(FileActionID.recentDocuments.rawValue)
-            showRecentDocuments(item.payload)
-            return
-        case .unavailable:
-            return
-        case .openPath:
-            noteActionUse("openPath")
-            let path = action.argument
-            closeActions()
-            openFile(path)
-            return
-        default:
-            break
-        }
-        if item.kind == "app", let fileAction = action.fileActionID {
-            closeActions()
-            perform(fileAction: fileAction, on: item)
-            return
-        }
-        noteActionUse(action.kind.rawValue)
-        let value = item.payload.isEmpty ? item.title : item.payload
-        closeActions()
-        switch action.kind {
-        case .open:
-            run(item, forced: "primary")
-        case .reveal:
-            reveal(item)
-            hideLauncher(reactivate: false)
-        case .copyPath:
-            let paths = Self.splitFilePayload(value)
-            if paths.isEmpty { copyPath(value) } else { copyPaths(paths) }
-        case .copyName:
-            writeClipboard(item.title)
-            hideLauncher(reactivate: false)
-        case .copyValue:
-            writeClipboard(item.kind == "snippet" ? expandedSnippet(item).text : value)
-            hideLauncher(reactivate: false)
-        case .openBrowser:
-            if let url = URL(string: value) { NSWorkspace.shared.open(url) }
-            hideLauncher(reactivate: false)
-        case .quickLook:
-            quickLookSelected()
-        case .largeType:
-            largeTypeSelected()
-        case .pasteClipboard:
-            if let clip = clips.first(where: { $0.id.uuidString == item.payload }) { pasteClipboardItem(clip) }
-        case .pasteValue:
-            if item.kind == "snippet" {
-                let expansion = expandedSnippet(item)
-                pasteToPrevious(expansion.text, cursorOffset: expansion.cursorOffset)
-            } else {
-                pasteToPrevious(value)
-            }
-        case .searchWeb:
-            let encoded = value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? value
-            if let url = URL(string: "https://www.google.com/search?q=\(encoded)") {
-                NSWorkspace.shared.open(url)
-            }
-            hideLauncher(reactivate: false)
-        case .workflowUniversal:
-            runWorkflow(payloadText: action.argument, forced: "primary")
-        case .recentDocuments, .showPackageContents, .openWith, .getInfo, .copyTo, .moveTo, .delete, .copyReplacing, .moveReplacing, .browseFolder, .openTerminal, .copyFile, .openPath, .unavailable:
-            break
-        }
-    }
+    func commitAction(at index: Int? = nil) { universalActionsCoordinator.commitAction(at: index) }
 
     func perform(fileAction: FileActionID, on item: SearchResult) {
-        let paths = Self.splitFilePayload(item.payload)
-        guard let path = paths.first else { return }
-        noteActionUse(fileAction.rawValue)
-        switch fileAction {
-        case .recentDocuments:
-            showRecentDocuments(path)
-        case .showPackageContents:
-            showPackageContents(path)
-        case .open:
-            run(item, forced: "primary")
-        case .openWith:
-            openWith(paths)
-        case .reveal:
-            reveal(item)
-            hideLauncher(reactivate: false)
-        case .getInfo:
-            for file in paths { getInfo(file) }
-        case .copyTo:
-            transfer(paths, move: false, replace: false)
-        case .moveTo:
-            transfer(paths, move: true, replace: false)
-        case .delete:
-            trash(paths)
-        case .copyReplacing:
-            transfer(paths, move: false, replace: true)
-        case .moveReplacing:
-            transfer(paths, move: true, replace: true)
-        case .browseFolder:
-            browseEnclosing(path)
-        case .openTerminal:
-            openTerminal(at: path)
-        case .copyPath:
-            copyPaths(paths)
-        case .copyFile:
-            copyFiles(paths)
-        }
+        universalActionsCoordinator.perform(fileAction: fileAction, on: item)
     }
 
     func openFile(_ path: String) {
@@ -944,298 +452,9 @@ final class AppModel {
         hideLauncher(reactivate: false)
     }
 
-    private func actions(for item: SearchResult) -> [LauncherAction] {
-        let appActions = FileActions.items(kind: item.kind, path: item.payload).map { action in
-            launcherAction(for: action, result: item)
-        }
-        let workflowActions = workflowUniversalActions(for: item)
-        if !appActions.isEmpty { return appActions + workflowActions }
-        var actions: [LauncherAction] = []
-        switch item.kind {
-        case "app", "file", "place":
-            actions.append(LauncherAction(kind: .open, title: "Open", subtitle: item.title, symbol: "arrow.up.forward.app"))
-            if item.payload.hasPrefix("/") {
-                actions.append(LauncherAction(kind: .reveal, title: "Reveal in Finder", subtitle: item.payload, symbol: "folder"))
-                actions.append(LauncherAction(kind: .copyPath, title: "Copy Path", subtitle: item.payload, symbol: "doc.on.doc"))
-                actions.append(LauncherAction(kind: .quickLook, title: "Quick Look", subtitle: "Preview the selected item", symbol: "eye"))
-            }
-            actions.append(LauncherAction(kind: .copyName, title: "Copy Name", subtitle: item.title, symbol: "textformat"))
-            actions.append(LauncherAction(kind: .largeType, title: "Large Type", subtitle: item.title, symbol: "textformat.size"))
-        case "url":
-            actions.append(LauncherAction(kind: .open, title: "Open URL", subtitle: item.payload, symbol: "safari"))
-            actions.append(LauncherAction(kind: .openBrowser, title: "Open in Default Browser", subtitle: item.payload, symbol: "globe"))
-            actions.append(LauncherAction(kind: .copyValue, title: "Copy URL", subtitle: item.payload, symbol: "doc.on.doc"))
-            actions.append(LauncherAction(kind: .largeType, title: "Large Type", subtitle: item.title, symbol: "textformat.size"))
-        case "clipboard":
-            actions.append(LauncherAction(kind: .pasteClipboard, title: "Paste", subtitle: item.title, symbol: "doc.on.clipboard"))
-            actions.append(LauncherAction(kind: .copyName, title: "Copy", subtitle: item.title, symbol: "doc.on.doc"))
-            actions.append(LauncherAction(kind: .largeType, title: "Large Type", subtitle: item.title, symbol: "textformat.size"))
-        case "text":
-            actions.append(LauncherAction(kind: .copyValue, title: "Copy", subtitle: item.title, symbol: "doc.on.doc"))
-            actions.append(LauncherAction(kind: .largeType, title: "Large Type", subtitle: item.title, symbol: "textformat.size"))
-            if let url = URL(string: item.payload), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
-                actions.append(LauncherAction(kind: .openBrowser, title: "Open as URL", subtitle: item.payload, symbol: "safari"))
-            } else {
-                actions.append(LauncherAction(kind: .searchWeb, title: "Search the Web", subtitle: "Google", symbol: "magnifyingglass"))
-            }
-        default:
-            if item.kind == "calculation" || item.kind == "copy" || item.kind == "snippet" {
-                actions.append(LauncherAction(kind: .pasteValue, title: "Paste", subtitle: item.title, symbol: "doc.on.clipboard"))
-                actions.append(LauncherAction(kind: .copyValue, title: "Copy", subtitle: item.title, symbol: "doc.on.doc"))
-            } else {
-                actions.append(LauncherAction(kind: .open, title: "Run", subtitle: item.title, symbol: "return"))
-                actions.append(LauncherAction(kind: .copyName, title: "Copy", subtitle: item.title, symbol: "doc.on.doc"))
-            }
-            actions.append(LauncherAction(kind: .largeType, title: "Large Type", subtitle: item.title, symbol: "textformat.size"))
-        }
-        actions.append(contentsOf: workflowActions)
-        return actions
-    }
-
-    private func workflowUniversalActions(for item: SearchResult) -> [LauncherAction] {
-        let (kind, values) = universalInput(for: item)
-        guard !values.isEmpty else { return [] }
-        let hits = WorkflowEngine.matchingUniversalActions(workflows: workflows, inputKind: kind, itemCount: values.count)
-        return hits.compactMap { hit in
-            let name = hit.object.universalActionConfig?.name
-            let title = (name?.isEmpty == false ? name! : hit.object.title)
-            let shown = title.isEmpty ? hit.workflow.name : title
-            let invocation = WorkflowInvocation(
-                workflowID: hit.workflow.id,
-                inputID: hit.object.id,
-                keyword: "",
-                argument: values.joined(separator: "\n"),
-                variables: hit.workflow.resolvedVariables
-            )
-            guard let json = WorkflowRunPayload(invocation: invocation).json else { return nil }
-            return LauncherAction(kind: .workflowUniversal, title: shown, subtitle: hit.workflow.name, symbol: "bolt.fill", argument: json)
-        }
-    }
-
-    private func universalInput(for item: SearchResult) -> (WorkflowUniversalInputKind, [String]) {
-        switch item.kind {
-        case "file", "folder", "app":
-            let buffered = fileBuffer.map(\.payload).filter { $0.hasPrefix("/") }
-            let paths = buffered.isEmpty ? Self.splitFilePayload(item.payload) : buffered
-            return (.file, paths.filter { $0.hasPrefix("/") })
-        case "url":
-            return (.url, item.payload.isEmpty ? [] : [item.payload])
-        default:
-            let text = item.payload.isEmpty ? item.title : item.payload
-            if let url = URL(string: text), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" || scheme == "file" {
-                return scheme == "file" ? (.file, [url.path]) : (.url, [text])
-            }
-            return (.text, text.isEmpty ? [] : [text])
-        }
-    }
-
-    private func launcherAction(for action: FileActionItem, result: SearchResult) -> LauncherAction {
-        let subtitle: String
-        switch action.id {
-        case .reveal, .copyPath, .copyFile:
-            subtitle = result.payload
-        case .open:
-            subtitle = result.title
-        default:
-            subtitle = action.subtitle
-        }
-        return LauncherAction(kind: action.id.actionKind, title: action.title, subtitle: subtitle, symbol: action.id.symbol)
-    }
-
-    private func noteActionUse(_ key: String) {
-        knowledge["ua.\(key)"] = String((Int(knowledge["ua.\(key)"] ?? "") ?? 0) + 1)
-        scheduleSave()
-    }
-
-    private func showRecentDocuments(_ path: String) {
-        let documents = RecentDocuments.urls(forAppAt: path)
-        if documents.isEmpty {
-            launcherActions = [LauncherAction(kind: .unavailable, title: "No Recent Documents", subtitle: "Show recent documents for application", symbol: "doc")]
-        } else {
-            launcherActions = documents.map { document in
-                LauncherAction(kind: .openPath, title: document.name, subtitle: document.path, symbol: "doc", argument: document.path)
-            }
-        }
-        actionDrilled = true
-        actionIndex = 0
-        actionPanelVisible = true
-        launcher?.layout()
-    }
-
-    private func showPackageContents(_ path: String) {
-        let contents = URL(fileURLWithPath: path).appendingPathComponent("Contents", isDirectory: true)
-        hideLauncher(reactivate: false)
-        guard FileManager.default.fileExists(atPath: contents.path) else { return }
-        NSWorkspace.shared.open(contents)
-    }
-
-    private func openWith(_ paths: [String]) {
-        let urls = paths.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0) }
-        guard !urls.isEmpty else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.treatsFilePackagesAsDirectories = false
-        panel.prompt = "Open"
-        panel.message = "Choose an application."
-        panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        if let appType = UTType(filenameExtension: "app") {
-            panel.allowedContentTypes = [appType]
-        }
-        resignLauncherForDialog()
-        guard panel.runModal() == .OK, let app = panel.url else { return }
-        let config = NSWorkspace.OpenConfiguration()
-        NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: config)
-    }
-
-    private func getInfo(_ path: String) {
-        let quoted = appleString(path)
-        hideLauncher(reactivate: false)
-        let script = """
-        tell application "Finder"
-          activate
-          open information window of (POSIX file \(quoted) as alias)
-        end tell
-        """
-        CommandQueue.run { _ = Shell.osascript(script) }
-    }
-
-    private func transfer(_ paths: [String], move: Bool, replace: Bool) {
-        let sources = paths.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0) }
-        guard !sources.isEmpty else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = move ? "Move" : "Copy"
-        panel.message = replace
-            ? "Choose a folder. An existing item with the same name is replaced."
-            : (move ? "Choose a folder to move into." : "Choose a folder to copy into.")
-        resignLauncherForDialog()
-        guard panel.runModal() == .OK, let folder = panel.url else { return }
-        for source in sources {
-            let destination = folder.appendingPathComponent(source.lastPathComponent)
-            if destination.standardizedFileURL.path == source.standardizedFileURL.path { continue }
-            let exists = FileManager.default.fileExists(atPath: destination.path)
-            if exists, !replace {
-                let alert = NSAlert()
-                alert.messageText = "\(source.lastPathComponent) already exists"
-                alert.informativeText = destination.path
-                alert.addButton(withTitle: "OK")
-                alert.runModal()
-                continue
-            }
-            let destinationName = source.lastPathComponent
-            Task.detached {
-                do {
-                    if exists { try FileManager.default.removeItem(at: destination) }
-                    if move {
-                        try FileManager.default.moveItem(at: source, to: destination)
-                    } else {
-                        try FileManager.default.copyItem(at: source, to: destination)
-                    }
-                } catch {
-                    let message = error.localizedDescription
-                    await MainActor.run {
-                        let alert = NSAlert()
-                        alert.messageText = "Couldn't \(move ? "move" : "copy") \(destinationName)"
-                        alert.informativeText = message
-                        alert.runModal()
-                    }
-                }
-            }
-        }
-    }
-
-    private func trash(_ paths: [String]) {
-        let urls = paths.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0) }
-        guard let first = urls.first else { return }
-        let alert = NSAlert()
-        if urls.count == 1 {
-            alert.messageText = "Move “\(first.lastPathComponent)” to the Trash?"
-            alert.informativeText = first.path
-        } else {
-            alert.messageText = "Move \(urls.count) items to the Trash?"
-            alert.informativeText = urls.map(\.path).joined(separator: "\n")
-        }
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Move to Trash")
-        alert.addButton(withTitle: "Cancel")
-        resignLauncherForDialog()
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        for url in urls {
-            do {
-                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-            } catch {
-                NSAlert(error: error).runModal()
-            }
-        }
-    }
-
-    private func browseEnclosing(_ path: String) {
-        let parent = (path as NSString).deletingLastPathComponent
-        guard parent.hasPrefix("/") else { return }
-        closeActions()
-        fromHistory = true
-        query = parent.hasSuffix("/") ? parent : parent + "/"
-    }
-
-    private func openTerminal(at path: String) {
-        let folder = (path as NSString).deletingLastPathComponent
-        guard folder.hasPrefix("/") else { return }
-        let quoted = "'" + folder.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        hideLauncher(reactivate: false)
-        runInTerminal("cd \(quoted)")
-    }
-
-    private func copyPath(_ path: String) {
-        let escaped: String
-        if preferences.fileEscapePathForTerminal {
-            escaped = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        } else {
-            escaped = path
-        }
-        writeClipboard(escaped)
-        hideLauncher(reactivate: false)
-    }
-
-    private func copyPaths(_ paths: [String]) {
-        let text = paths.map { path -> String in
-            if preferences.fileEscapePathForTerminal {
-                return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
-            }
-            return path
-        }.joined(separator: "\n")
-        writeClipboard(text)
-        hideLauncher(reactivate: false)
-    }
-
-    private func copyFiles(_ paths: [String]) {
-        let urls = paths.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0) as NSURL }
-        guard !urls.isEmpty else { return }
-        let board = NSPasteboard.general
-        board.clearContents()
-        board.writeObjects(urls)
-        hideLauncher(reactivate: false)
-    }
-
-    private static func splitFilePayload(_ payload: String) -> [String] {
-        payload.split(whereSeparator: \.isNewline).map(String.init).filter { $0.hasPrefix("/") }
-    }
-
     private func resignLauncherForDialog() {
         NSApp.activate(ignoringOtherApps: true)
         hideLauncher(reactivate: false)
-    }
-
-    private func appleString(_ text: String) -> String {
-        let clean = text.replacingOccurrences(of: "\n", with: "").replacingOccurrences(of: "\r", with: "")
-        let escaped = clean
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        return "\"\(escaped)\""
     }
 
     func copySelected() {
@@ -1263,12 +482,12 @@ final class AppModel {
 
     private func workflowPresentation(_ item: SearchResult) -> WorkflowItem? {
         guard let payload = WorkflowRunPayload.decode(item.payload), let stored = payload.item else { return nil }
-        return stored.applying(modifiers: workflowModifiers)
+        return stored.applying(modifiers: workflowCoordinator.modifiers)
     }
 
     func quickLookSelected() {
         guard preferences.quickLookEnabled, results.indices.contains(selection) else { return }
-        let path = Self.splitFilePayload(results[selection].payload).first ?? ""
+        let path = FileBufferRules.split(results[selection].payload).first ?? ""
         guard path.hasPrefix("/") else { return }
         if preferences.noPreviewPaths.contains(where: { !$0.isEmpty && path.hasPrefix($0) }) { return }
         let ext = (path as NSString).pathExtension.lowercased()
@@ -1277,22 +496,27 @@ final class AppModel {
     }
 
     func addBuffer() {
-        guard preferences.fileBufferEnabled, results.indices.contains(selection) else { return }
-        let item = results[selection]
-        guard item.kind == "file" || item.kind == "app" else { return }
-        if !fileBuffer.contains(where: { $0.id == item.id }) { fileBuffer.append(item) }
-        fileBufferLastUsed = Date()
+        guard results.indices.contains(selection) else { return }
+        let before = fileBuffer.count
+        universalActionsCoordinator.addBuffer(results[selection], enabled: preferences.fileBufferEnabled)
+        if fileBuffer.count != before { launcher?.layout() }
+    }
+
+    func removeBufferedFile(id: String) {
+        universalActionsCoordinator.removeBufferedFile(id: id)
+        launcher?.layout()
+    }
+
+    func clearFileBuffer() {
+        guard !fileBuffer.isEmpty else { return }
+        universalActionsCoordinator.clearFileBuffer()
         launcher?.layout()
     }
 
     func pruneFileBuffer() {
-        guard preferences.fileBufferEnabled, !fileBuffer.isEmpty, let last = fileBufferLastUsed else { return }
-        let timeout = TimeInterval(max(1, preferences.fileBufferTimeoutMinutes) * 60)
-        if Date().timeIntervalSince(last) >= timeout {
-            fileBuffer = []
-            fileBufferLastUsed = nil
-            launcher?.layout()
-        }
+        let before = fileBuffer.count
+        universalActionsCoordinator.pruneFileBuffer(enabled: preferences.fileBufferEnabled, timeoutMinutes: preferences.fileBufferTimeoutMinutes)
+        if before != fileBuffer.count { launcher?.layout() }
     }
 
     func completeSelected() {
@@ -1308,7 +532,10 @@ final class AppModel {
     }
 
     func run(_ item: SearchResult, forced: String) {
-        if item.kind != "complete", !skipsKnowledge(item) { remember(item) }
+        if item.kind != "complete", !item.skipsKnowledge,
+           !(item.kind == "workflow" && WorkflowRunPayload.decode(item.payload)?.item?.skipsKnowledge == true) {
+            remember(item)
+        }
         if forced == "web" {
             openWeb(query.isEmpty ? item.title : query)
             hideLauncher(reactivate: false)
@@ -1339,7 +566,7 @@ final class AppModel {
             query = item.payload.hasSuffix("/") ? item.payload : item.payload + "/"
             scheduleSearch()
         case "file":
-            let paths = fileBuffer.isEmpty ? Self.splitFilePayload(item.payload) : fileBuffer.map(\.payload).filter { $0.hasPrefix("/") }
+            let paths = universalActionsCoordinator.bufferedFilePaths(fallback: item.payload)
             let policy = FileOpenPolicy(preferences: preferences)
             if policy.revealInsteadOfOpening {
                 NSWorkspace.shared.activateFileViewerSelecting(paths.map { URL(fileURLWithPath: $0) })
@@ -1371,8 +598,7 @@ final class AppModel {
                 }
             }
             if preferences.fileClearBufferAfterAction {
-                fileBuffer = []
-                fileBufferLastUsed = nil
+                universalActionsCoordinator.clearFileBuffer()
             }
             hideLauncher(reactivate: false)
         case "url":
@@ -1404,8 +630,21 @@ final class AppModel {
         case "calculation", "copy":
             pasteToPrevious(item.payload.isEmpty ? item.title : item.payload)
         case "snippet":
-            let expansion = expandedSnippet(item)
-            pasteToPrevious(expansion.text, cursorOffset: expansion.cursorOffset)
+            pasteSnippetItem(item)
+        case "spelling":
+            let word = item.payload.isEmpty ? item.title : item.payload
+            if preferences.dictionaryPasteOnAction {
+                pasteToPrevious(word)
+            } else {
+                writeClipboard(word)
+                hideLauncher(reactivate: false)
+            }
+        case "history":
+            if let url = URL(string: item.payload) {
+                NSWorkspace.shared.open(url)
+                noteURLHistory(item.payload)
+            }
+            hideLauncher(reactivate: false)
         case "dictionary":
             let body = item.subtitle == "Open Dictionary" ? item.title : item.subtitle
             if let url = URL(string: "dict://\(item.payload.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? item.payload)") {
@@ -1477,8 +716,16 @@ final class AppModel {
             IndexWatch.shared.restartApps(preferences)
         }
         if old.onePasswordEnabled != preferences.onePasswordEnabled && preferences.onePasswordEnabled { reloadOnePassword() }
-        if !preferences.fileBufferEnabled { fileBuffer = []; fileBufferLastUsed = nil }
-        if old.safariBookmarks != preferences.safariBookmarks || old.chromeBookmarks != preferences.chromeBookmarks { reloadLinks() }
+        if !preferences.fileBufferEnabled { universalActionsCoordinator.clearFileBuffer() }
+        if old.safariBookmarks != preferences.safariBookmarks
+            || old.chromeBookmarks != preferences.chromeBookmarks
+            || old.firefoxBookmarks != preferences.firefoxBookmarks
+            || old.arcBookmarks != preferences.arcBookmarks
+            || old.braveBookmarks != preferences.braveBookmarks
+            || old.edgeBookmarks != preferences.edgeBookmarks
+            || old.browserHistoryEnabled != preferences.browserHistoryEnabled {
+            reloadLinks()
+        }
         if old.autoUpdateCheck != preferences.autoUpdateCheck {
             retargetUpdateChannel()
         }
@@ -1575,8 +822,8 @@ final class AppModel {
     }
 
     private func publishResults(_ rows: [SearchResult]) {
-        let queryChanged = renderedQuery != query
-        renderedQuery = query
+        let queryChanged = searchCoordinator.renderedQuery != query
+        searchCoordinator.renderedQuery = query
         results = rows
         if queryChanged || !rows.indices.contains(selection) {
             selection = 0
@@ -1597,8 +844,10 @@ final class AppModel {
         let prefs = preferences
         Task.detached {
             let apps = AppIndexer.applications(preferences: prefs)
+            let history = BrowserDataIndex.history(preferences: prefs)
             await MainActor.run {
                 self.apps = apps
+                self.browserHistory = history
                 IconCache.shared.prefetch(apps.map { IconCache.Request(path: $0.path, style: .file) }, priority: .low)
                 self.warmSearchIndex()
             }
@@ -1609,8 +858,10 @@ final class AppModel {
         let prefs = preferences
         Task.detached {
             let links = BookmarkIndex.load(preferences: prefs)
+            let history = BrowserDataIndex.history(preferences: prefs)
             await MainActor.run {
                 self.links = links
+                self.browserHistory = history
                 self.warmSearchIndex()
             }
         }
@@ -1629,18 +880,10 @@ final class AppModel {
     /// Builds match keys for changed records off the main thread, so the first
     /// keystroke after apps or bookmarks reload does not pay for them.
     private func warmSearchIndex() {
-        let context = makeContext(files: [], definition: nil)
-        let current = searchIndex
+        let context = makeSearchContext(files: [], definition: nil, spellSuggestions: [])
+        let evaluator = searchCoordinator.evaluator
         Task {
-            let warmed = await Task.detached(priority: .userInitiated) {
-                var index = current
-                index.refresh(for: context)
-                return index
-            }.value
-            // Records may have changed again, or a keystroke may already have
-            // refreshed the index. Keep the warmed copy only if it still matches.
-            let latest = self.makeContext(files: [], definition: nil)
-            if warmed.isCurrent(for: latest) { self.searchIndex = warmed }
+            _ = await evaluator.evaluate(query: "", context: context)
         }
     }
 
@@ -1661,6 +904,8 @@ final class AppModel {
     func clearKnowledge() {
         knowledge = [:]
         selections = [:]
+        queryWeights = [:]
+        searchCoordinator.clearKnowledgeStore()
         scheduleSave()
     }
 
@@ -1771,7 +1016,7 @@ final class AppModel {
     private weak var observedPreferencesWindow: NSWindow?
     private var preferencesCloseObserver: NSObjectProtocol?
 
-    private func preferencesWindow() -> NSWindow? {
+    func preferencesWindow() -> NSWindow? {
         NSApp.windows.first { window in
             guard window.isVisible, !window.isKind(of: NSPanel.self) else { return false }
             return window.identifier?.rawValue == "preferences" || window.title.contains("Preferences")
@@ -1952,12 +1197,7 @@ final class AppModel {
     }
 
     private func remember(_ item: SearchResult) {
-        let key = fold(query)
-        if preferences.topResultLatching && !key.isEmpty { knowledge[key] = item.id }
-        var stat = selections[item.id] ?? SelectionStat(count: 0, lastSelected: Date())
-        stat.count += 1
-        stat.lastSelected = Date()
-        selections[item.id] = stat
+        searchCoordinator.recordCommit(item, query: query, latch: preferences.topResultLatching)
         if preferences.storeTypedQuery && !query.trimmingCharacters(in: .whitespaces).isEmpty {
             preferences.recentQueries.removeAll { $0 == query }
             preferences.recentQueries.insert(query, at: 0)
@@ -2074,28 +1314,7 @@ final class AppModel {
 
     func duplicateWorkflow(_ id: UUID) {
         guard let index = workflows.firstIndex(where: { $0.id == id }) else { return }
-        var copy = workflows[index]
-        copy.id = UUID()
-        copy.name += " Copy"
-        copy.builtin = nil
-        copy.bundleID = ""
-        copy.rootPath = nil
-        copy.hotkey = nil
-        var remap: [UUID: UUID] = [:]
-        for objectIndex in copy.objects.indices {
-            let old = copy.objects[objectIndex].id
-            let new = UUID()
-            remap[old] = new
-            copy.objects[objectIndex].id = new
-            copy.objects[objectIndex].alfredUID = new.uuidString
-        }
-        copy.connections = copy.connections.map { connection in
-            var connection = connection
-            connection.id = UUID()
-            connection.source = remap[connection.source] ?? connection.source
-            connection.destination = remap[connection.destination] ?? connection.destination
-            return connection
-        }
+        let copy = WorkflowCoordinator.duplicate(workflows[index])
         workflows.insert(copy, at: index + 1)
         selectedWorkflow = copy.id
         selectedWorkflowObject = nil
@@ -2368,7 +1587,7 @@ final class AppModel {
             .replacingOccurrences(of: "\n", with: " ")
     }
 
-    private func makeContext(files: [FileHit], definition: String?, forced: [SearchResult]? = nil) -> SearchContext {
+    func makeSearchContext(files: [FileHit], definition: String?, spellSuggestions: [String], forced: [SearchResult]? = nil) -> SearchContext {
         SearchContext(
             preferences: preferences,
             workflows: workflows,
@@ -2383,6 +1602,9 @@ final class AppModel {
             opItems: opItems,
             knowledge: knowledge,
             selections: selections,
+            queryWeights: queryWeights,
+            spellSuggestions: spellSuggestions,
+            browserHistory: browserHistory,
             now: Date(),
             forcedResults: forced
         )
@@ -2444,16 +1666,27 @@ final class AppModel {
     }
 
     private func reveal(_ item: SearchResult) {
-        let paths = Self.splitFilePayload(item.payload)
+        let paths = FileBufferRules.split(item.payload)
         guard !paths.isEmpty else { return }
         NSWorkspace.shared.activateFileViewerSelecting(paths.map { URL(fileURLWithPath: $0) })
     }
 
     private func pasteClipboardItem(_ clip: ClipItem) {
-        if preferences.clipboardMoveToTopOnUse, let index = clips.firstIndex(where: { $0.id == clip.id }), index > 0 {
-            let item = clips.remove(at: index)
-            clips.insert(item, at: 0)
-            scheduleSave()
+        if preferences.clipboardMoveToTopOnUse {
+            _ = clipboardCoordinator.moveToTop(clip)
+        }
+        if clip.kind == "image", let stored = clip.imageFile, !stored.isEmpty {
+            let path = SupportPaths.resolvedClipImagePath(stored, syncFolder: SupportPaths.configuredSyncFolder())
+            let imageType = clip.imageType
+            let autoPaste = preferences.clipboardAutoPaste
+            Task { @MainActor [weak self] in
+                guard let data = await ClipboardImageStore.shared.read(at: path) else { return }
+                ClipboardBoard.writeImage(data: data, type: imageType, to: NSPasteboard.general)
+                guard let self else { return }
+                self.hideLauncher(reactivate: true)
+                if autoPaste { self.pasteIntoPreviousApp() }
+            }
+            return
         }
         ClipboardBoard.write(clip, to: NSPasteboard.general)
         hideLauncher(reactivate: true)
@@ -2463,10 +1696,27 @@ final class AppModel {
 
     /// A snippet result's text with its placeholders filled in. The result's
     /// payload is the snippet id; `{clipboard}` reads the clipboard as it is now,
-    /// before `pasteToPrevious` replaces it.
+    /// before `pasteToPrevious` replaces it. `{clipboard:N}` reads history.
     private func expandedSnippet(_ item: SearchResult) -> SnippetExpansion {
-        let template = snippets.first { $0.id.uuidString == item.payload }?.text ?? item.title
-        return expandSnippet(template, clipboard: TemporaryClipboard.userText())
+        let snippet = snippets.first { $0.id.uuidString == item.payload }
+        let template = snippet?.text ?? item.title
+        return expandSnippet(template, clipboard: TemporaryClipboard.userText(), clipboardHistory: clipboardCoordinator.recentTextHistory())
+    }
+
+    /// Paste a snippet, keeping `snippet.rtf` when the snippet has one.
+    private func pasteSnippetItem(_ item: SearchResult) {
+        let snippet = snippets.first { $0.id.uuidString == item.payload }
+        let template = snippet?.text ?? item.title
+        switch clipboardCoordinator.pastePlan(template: template, rtf: snippet?.rtf, clipboard: TemporaryClipboard.userText()) {
+        case .plain(let text, let cursorOffset):
+            pasteToPrevious(text, cursorOffset: cursorOffset)
+        case .rich(let plain, let rtf, let cursorOffset):
+            ClipboardBoard.writeRichText(rtf: rtf, plainText: plain)
+            hideLauncher(reactivate: true)
+            pasteIntoPreviousApp {
+                SnippetExpander.shared.postSynthetic(KeyCode.leftArrow, count: cursorOffset)
+            }
+        }
     }
 
     /// Paste `text` into the previous app. `cursorOffset` Left Arrows follow the
@@ -2600,176 +1850,6 @@ final class AppModel {
         }
     }
 
-    func applyHotkeys() {
-        let launcherHotkey = HotkeyCenter.shared.register(id: 1, keyCode: UInt32(preferences.hotkey.keyCode), modifiers: preferences.hotkey.carbonModifiers, label: "Launcher") { [weak self] in
-            Self.runOnMain { self?.toggleLauncher() }
-        }
-        let selection = preferences.selectionHotkey
-        let selectionHotkey = HotkeyCenter.shared.register(id: 2, keyCode: UInt32(selection.keyCode), modifiers: selection.carbonModifiers, label: "Universal Actions") { [weak self] in
-            Self.runOnMain { self?.showSelectionActions() }
-        }
-        selectionHotkeyWarning = Self.featureHotkeyWarning(selectionHotkey, name: "Selection hotkey")
-        if preferences.clipboardEnabled {
-            let clipboardHotkey = preferences.clipboardHotkey
-            let registered = HotkeyCenter.shared.register(id: 3, keyCode: UInt32(clipboardHotkey.keyCode), modifiers: clipboardHotkey.carbonModifiers, label: "Clipboard") { [weak self] in
-                Self.runOnMain { self?.showClipboardViewer() }
-            }
-            clipboardHotkeyWarning = Self.featureHotkeyWarning(registered, name: "Clipboard hotkey")
-        } else {
-            HotkeyCenter.shared.unregister(id: 3)
-            clipboardHotkeyWarning = ""
-        }
-        for id in workflowHotkeyIDs { HotkeyCenter.shared.unregister(id: id) }
-        workflowHotkeyIDs.removeAll()
-        switch launcherHotkey {
-        case .registered:
-            hotkeyWarning = ""
-        case .conflictWithApp, .systemFailure:
-            hotkeyWarning = Self.hotkeyWarning(launcherHotkey, fallback: "That hotkey is already in use. Pick another.")
-            if knowledge["statusItem"] == "hidden" {
-                knowledge["statusItem"] = "shown"
-                refreshStatusItem()
-            }
-        }
-        var warnings: [String] = []
-        var nextID: UInt32 = 100
-        for workflow in workflows where workflow.enabled {
-            let objects = workflow.objects.filter { $0.kind == .hotkey }
-            if objects.isEmpty {
-                guard let hotkey = workflow.hotkey else { continue }
-                let id = nextID
-                nextID += 1
-                let keyword = workflow.keyword
-                let outcome = HotkeyCenter.shared.register(id: id, keyCode: UInt32(hotkey.keyCode), modifiers: hotkey.carbonModifiers, label: workflow.name) { [weak self] in
-                    Self.runOnMain {
-                        guard let self else { return }
-                        self.showLauncher()
-                        self.query = keyword.isEmpty ? "" : keyword + " "
-                        self.scheduleSearch()
-                    }
-                }
-                recordWorkflowHotkey(id, workflow: workflow.name, outcome: outcome, warnings: &warnings)
-                continue
-            }
-            for object in objects {
-                guard let config = object.hotkeyConfig, config.carbonModifiers != 0 else { continue }
-                let id = nextID
-                nextID += 1
-                let workflowID = workflow.id
-                let objectID = object.id
-                let outcome = HotkeyCenter.shared.register(
-                    id: id,
-                    keyCode: UInt32(config.keyCode),
-                    modifiers: UInt32(config.carbonModifiers),
-                    label: "\(workflow.name) · \(object.title.isEmpty ? "Hotkey" : object.title)"
-                ) { [weak self] in
-                    Self.runOnMain { self?.fireWorkflowHotkey(workflowID: workflowID, objectID: objectID) }
-                }
-                recordWorkflowHotkey(id, workflow: workflow.name, outcome: outcome, warnings: &warnings)
-            }
-        }
-        workflowHotkeyWarnings = warnings
-    }
-
-    private func recordWorkflowHotkey(_ id: UInt32, workflow: String, outcome: HotkeyRegistration, warnings: inout [String]) {
-        switch outcome {
-        case .registered:
-            workflowHotkeyIDs.append(id)
-        case .conflictWithApp(let existing):
-            warnings.append("\(workflow): hotkey conflicts with \(existing).")
-        case .systemFailure:
-            warnings.append("\(workflow): hotkey could not be registered.")
-        }
-    }
-
-    private static func featureHotkeyWarning(_ outcome: HotkeyRegistration, name: String) -> String {
-        switch outcome {
-        case .registered:
-            return ""
-        case .conflictWithApp(let existing):
-            return "\(name) conflicts with \(existing)."
-        case .systemFailure:
-            return "\(name) could not be registered."
-        }
-    }
-
-    private static func hotkeyWarning(_ outcome: HotkeyRegistration, fallback: String) -> String {
-        switch outcome {
-        case .registered:
-            return ""
-        case .conflictWithApp(let existing):
-            return "\(fallback) (\(existing))"
-        case .systemFailure:
-            return fallback
-        }
-    }
-
-    private func fireWorkflowHotkey(workflowID: UUID, objectID: UUID) {
-        guard let workflow = workflows.first(where: { $0.id == workflowID && $0.enabled }),
-              let object = workflow.object(id: objectID),
-              let config = object.hotkeyConfig else { return }
-        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
-        guard WorkflowEngine.matches(frontmostBundleID: front, relatedApps: config.relatedApps, mode: config.relatedAppsMode) else { return }
-        switch config.argument {
-        case .selection where Self.finderIsFrontmost():
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let paths = Accessibility.finderSelection()
-                let fallback = paths.isEmpty ? (Accessibility.selectedText() ?? "") : paths.joined(separator: "\n")
-                Task { @MainActor in
-                    self?.dispatchWorkflowHotkey(workflow: workflow, object: object, config: config, argument: fallback)
-                }
-            }
-        case .finderSelection:
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let paths = Accessibility.finderSelection()
-                Task { @MainActor in
-                    self?.dispatchWorkflowHotkey(workflow: workflow, object: object, config: config, argument: paths.joined(separator: "\n"))
-                }
-            }
-        default:
-            dispatchWorkflowHotkey(workflow: workflow, object: object, config: config, argument: hotkeyArgument(config))
-        }
-    }
-
-    private func hotkeyArgument(_ config: WorkflowHotkeyConfig) -> String {
-        switch config.argument {
-        case .none:
-            return ""
-        case .selection:
-            return Accessibility.selectedText() ?? ""
-        case .finderSelection:
-            return ""
-        case .clipboard:
-            return NSPasteboard.general.string(forType: .string) ?? ""
-        case .findPasteboard:
-            return NSPasteboard(name: .find).string(forType: .string) ?? ""
-        case .fixedText:
-            return config.fixedText
-        }
-    }
-
-    private func dispatchWorkflowHotkey(workflow: Workflow, object: WorkflowObject, config: WorkflowHotkeyConfig, argument: String) {
-        switch config.action {
-        case .showInLauncher:
-            let keyword = workflow.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-            var text = keyword.isEmpty ? "" : keyword + " "
-            if !argument.isEmpty { text += argument }
-            showLauncher()
-            query = text
-            scheduleSearch()
-        case .passThrough:
-            let invocation = WorkflowInvocation(
-                workflowID: workflow.id,
-                inputID: object.id,
-                keyword: workflow.keyword,
-                argument: argument,
-                variables: workflow.resolvedVariables
-            )
-            let payload = WorkflowRunPayload(invocation: invocation)
-            runWorkflow(payload: payload, forced: "primary")
-        }
-    }
-
     private func runWorkflow(payloadText: String, forced: String) {
         guard let payload = WorkflowRunPayload.decode(payloadText) else {
             debugLine = "The workflow result was malformed."
@@ -2779,36 +1859,15 @@ final class AppModel {
     }
 
     private func runWorkflow(payload: WorkflowRunPayload, forced: String) {
-        let running = workflows
-        let modifier = workflowModifiers
-        Task {
-            guard let state = await WorkflowRuntime.run(payload: payload, workflows: running, forced: forced, modifier: modifier) else {
-                await MainActor.run { self.debugLine = "The workflow could not be found." }
-                return
-            }
-            await MainActor.run {
-                for entry in state.logs {
-                    let prefix = entry.isError ? "⚠︎" : "•"
-                    let output = entry.output.isEmpty ? "" : "  ↳ " + entry.output.replacingOccurrences(of: "\n", with: " ")
-                    self.debugLines.append("\(prefix) \(entry.title): \(entry.detail)\(output)")
-                }
-                self.debugLine = state.logs.last.map { "\($0.title): \($0.detail)" } ?? "Workflow finished"
-                self.applyWorkflowEffects(state.effects)
-                if !state.keepLauncherOpen, self.launcherVisible {
-                    self.hideLauncher(reactivate: false)
-                }
-            }
-        }
+        workflowCoordinator.run(payload: payload, workflows: workflows, forced: forced)
     }
 
-    /// HotkeyCenter already hops to the main thread once. Call handlers directly
-    /// when we are on main; otherwise one async hop is enough.
-    private static func runOnMain(_ body: @escaping @MainActor () -> Void) {
-        if Thread.isMainThread {
-            MainActor.assumeIsolated { body() }
-        } else {
-            DispatchQueue.main.async { body() }
-        }
+    func exportWorkflowArchive(_ workflow: Workflow, to destination: URL) throws {
+        try workflowCoordinator.exportPackage(workflow, to: destination)
+    }
+
+    func applyHotkeys() {
+        hotkeyCoordinator.apply(preferences: preferences, workflows: workflows, statusItemHidden: knowledge["statusItem"] == "hidden")
     }
 
     func applyLoginItem() {
@@ -2893,7 +1952,7 @@ final class AppModel {
                     score: 2
                 )
             }
-            fileBufferLastUsed = Date()
+            universalActionsCoordinator.fileBufferLastUsed = Date()
         }
         let title = (first as NSString).lastPathComponent
         presentTransient(SearchResult(
@@ -2918,109 +1977,8 @@ final class AppModel {
         showActions()
     }
 
-    private func pollClipboard() {
-        let board = NSPasteboard.general
-        guard preferences.clipboardEnabled, board.changeCount != clipChange else { return }
-        clipChange = board.changeCount
-        pruneClipboard()
-        if ClipboardBoard.isOwnWrite(board) { return }
-        if ClipboardBoard.shouldIgnore(app: NSWorkspace.shared.frontmostApplication, extra: preferences.clipboardIgnoreApps) { return }
-        let types = Set(board.types ?? [])
-        if types.contains(NSPasteboard.PasteboardType("org.nspasteboard.TransientType")) { return }
-        if preferences.clipboardIgnoreConcealed,
-           types.contains(NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")) { return }
-        if preferences.clipboardIgnoreAutoGenerated,
-           types.contains(NSPasteboard.PasteboardType("org.nspasteboard.AutoGeneratedType")) { return }
-        let remote = types.contains(NSPasteboard.PasteboardType("com.apple.is-remote-clipboard"))
-        let captured = ClipboardBoard.capture(board)
-        let sourceApp = NSWorkspace.shared.frontmostApplication
-        let sourcePath = sourceApp?.bundleURL?.path
-        let sourceName = sourceApp?.localizedName
-        if preferences.clipboardKeepFiles,
-           !(remote && preferences.clipboardIgnoreUniversalFiles),
-           !captured.fileURLs.isEmpty {
-            let paths = captured.fileURLs.map(\.path)
-            if preferences.clipboardIgnoreDuplicates, clips.first?.filePaths == paths { return }
-            rememberClip(ClipItem(text: captured.fileURLs.map(\.lastPathComponent).joined(separator: ", "), date: Date(), kind: "file", filePaths: paths, sourcePath: sourcePath, sourceName: sourceName))
-            return
-        }
-        if preferences.clipboardKeepImages,
-           !(remote && preferences.clipboardIgnoreUniversalText),
-           let data = captured.image, let type = captured.imageType {
-            if preferences.clipboardIgnoreDuplicates, ClipboardBoard.sameImage(data, as: clips.first) { return }
-            let directory = SupportPaths.clipImagesDirectory()
-            guard let path = ClipboardBoard.saveImage(data, type: type, directory: directory) else { return }
-            let clip = ClipItem(text: "Image", date: Date(), kind: "image", imageFile: path, imageType: type, sourcePath: sourcePath, sourceName: sourceName)
-            rememberClip(clip)
-            let clipID = clip.id
-            Task.detached(priority: .utility) { [weak self] in
-                guard let recognized = ClipboardBoard.recognizeText(in: data) else { return }
-                await MainActor.run { [weak self] in
-                    guard let self, let index = self.clips.firstIndex(where: { $0.id == clipID }) else { return }
-                    self.clips[index].ocrText = recognized
-                    if let store = try? LocalSQLiteStore(directory: SupportPaths.localDirectory()) {
-                        store.updateClipOCR(id: clipID, ocrText: recognized)
-                    }
-                    self.scheduleSave()
-                }
-            }
-            return
-        }
-        guard preferences.clipboardKeepText,
-              !(remote && preferences.clipboardIgnoreUniversalText) else { return }
-        guard let text = captured.string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        guard text.count <= max(4_096, preferences.clipboardMaxSize) else { return }
-        if preferences.clipboardIgnoreDuplicates,
-           clips.first?.text == text,
-           clips.first?.html == captured.html,
-           clips.first?.rtf == captured.rtf { return }
-        rememberClip(ClipItem(text: text, date: Date(), html: captured.html, rtf: captured.rtf, sourcePath: sourcePath, sourceName: sourceName))
-    }
-
-    private func rememberClip(_ clip: ClipItem) {
-        clips.insert(clip, at: 0)
-        if clips.count > preferences.clipboardLimit {
-            for dropped in clips.dropFirst(preferences.clipboardLimit) {
-                deleteClipImageFile(dropped)
-            }
-            clips = Array(clips.prefix(preferences.clipboardLimit))
-        }
-        scheduleSave()
-    }
-
-    private func pruneClipboard() {
-        guard !clips.isEmpty else { return }
-        let now = Date()
-        var removed: [ClipItem] = []
-        clips.removeAll { clip in
-            let label = ClipboardRetention.label(forKind: clip.kind ?? "text", preferences: preferences)
-            guard let interval = ClipboardRetention.interval(for: label) else { return false }
-            let expired = clip.date < now.addingTimeInterval(-interval)
-            if expired { removed.append(clip) }
-            return expired
-        }
-        if clips.count > preferences.clipboardLimit {
-            removed.append(contentsOf: clips.dropFirst(preferences.clipboardLimit))
-            clips = Array(clips.prefix(preferences.clipboardLimit))
-        }
-        for clip in removed { deleteClipImageFile(clip) }
-    }
-
-    private func deleteClipImageFile(_ clip: ClipItem) {
-        guard clip.kind == "image", let path = clip.imageFile, !path.isEmpty else { return }
-        var seen = Set<String>()
-        let name = (path as NSString).lastPathComponent
-        let candidates = [path, SupportPaths.clipImagesDirectory().appendingPathComponent(name).path]
-        for item in candidates where seen.insert(item).inserted {
-            if FileManager.default.fileExists(atPath: item) {
-                try? FileManager.default.removeItem(atPath: item)
-            }
-        }
-    }
-
     func clearClipboardHistory() {
-        clips = []
-        scheduleSave()
+        clipboardCoordinator.clearHistory()
     }
 
     func clearUsageData() {
@@ -3029,9 +1987,11 @@ final class AppModel {
     }
 
     func clearClipboardHistory(lastMinutes minutes: Int) {
-        let cutoff = Date().addingTimeInterval(-TimeInterval(minutes * 60))
-        clips.removeAll { $0.date >= cutoff }
-        scheduleSave()
+        clipboardCoordinator.clearHistory(lastMinutes: minutes)
+    }
+
+    func removeDuplicateClips() {
+        clipboardCoordinator.removeDuplicateClips()
     }
 
     private func supportDirectory() -> URL {
@@ -3046,17 +2006,11 @@ final class AppModel {
         preferences = state.preferences
         workflows = state.workflows.filter { !WorkflowSync.isLegacyPlaceholder($0) }
         snippets = state.snippets
-        clips = state.clips.map { resolveClipImage($0) }
+        clipboardCoordinator.replaceLoadedClips(state.clips.map { ClipboardCoordinator.resolveImagePath($0, syncFolder: state.preferences.syncFolder) })
         usage = state.usage
         knowledge = state.knowledge
         selections = state.selections
-    }
-
-    private func resolveClipImage(_ clip: ClipItem) -> ClipItem {
-        guard clip.kind == "image", let file = clip.imageFile, !file.isEmpty else { return clip }
-        var copy = clip
-        copy.imageFile = SupportPaths.resolvedClipImagePath(file, syncFolder: preferences.syncFolder)
-        return copy
+        queryWeights = searchCoordinator.loadQueryWeights()
     }
 
     private func load() {
@@ -3078,7 +2032,7 @@ final class AppModel {
             preferences = Preferences()
             workflows = Seed.workflows()
             snippets = Seed.snippets()
-            clips = loaded.clips.map { resolveClipImage($0) }
+            clipboardCoordinator.replaceLoadedClips(loaded.clips.map { ClipboardCoordinator.resolveImagePath($0, syncFolder: preferences.syncFolder) })
             usage = loaded.usage
             // Do not overwrite an existing unreadable state.json or a good backup
             // with a seed state. First launch (no file yet) may still write.
@@ -3493,5 +2447,191 @@ extension AppModel {
               let workflowIndex = workflows.firstIndex(where: { $0.id == workflowID }),
               let objectIndex = workflows[workflowIndex].objects.firstIndex(where: { $0.id == objectID }) else { return }
         workflows[workflowIndex].objects[objectIndex].config["seconds"] = .number(max(0, min(30, seconds)))
+    }
+}
+
+extension AppModel: HotkeyCoordinatorHost {
+    var hotkeyWorkflows: [Workflow] { workflows }
+
+    func hotkeyToggleLauncher() {
+        toggleLauncher()
+    }
+
+    func hotkeyShowSelectionActions() {
+        showSelectionActions()
+    }
+
+    func hotkeyShowClipboardViewer() {
+        showClipboardViewer()
+    }
+
+    func hotkeyShowLauncher(query: String) {
+        if !launcherVisible { showLauncher() }
+        self.query = query
+        focusToken += 1
+    }
+
+    func hotkeyRunWorkflow(payload: WorkflowRunPayload) {
+        runWorkflow(payload: payload, forced: "")
+    }
+
+    func hotkeyRevealStatusItem() {
+        showStatusItem = true
+    }
+}
+
+extension AppModel: UniversalActionsHost {
+    var uaPreferences: Preferences { preferences }
+    var uaWorkflows: [Workflow] { workflows }
+    var uaKnowledge: [String: String] {
+        get { knowledge }
+        set { knowledge = newValue }
+    }
+    var uaResults: [SearchResult] { results }
+    var uaSelection: Int {
+        get { selection }
+        set { selection = newValue }
+    }
+
+    func uaScheduleSave() {
+        scheduleSave()
+    }
+
+    func uaLayout() {
+        launcher?.layout()
+    }
+
+    func uaRun(_ item: SearchResult, forced: String) {
+        run(item, forced: forced)
+    }
+
+    func uaReveal(_ item: SearchResult) {
+        reveal(item)
+    }
+
+    func uaHideLauncher(reactivate: Bool) {
+        hideLauncher(reactivate: reactivate)
+    }
+
+    func uaQuickLook() {
+        quickLookSelected()
+    }
+
+    func uaLargeType() {
+        largeTypeSelected()
+    }
+
+    func uaPasteClipboard(_ clip: ClipItem) {
+        pasteClipboardItem(clip)
+    }
+
+    func uaPasteSnippet(_ item: SearchResult) {
+        pasteSnippetItem(item)
+    }
+
+    func uaPasteText(_ text: String) {
+        pasteToPrevious(text)
+    }
+
+    func uaWriteClipboard(_ text: String) {
+        writeClipboard(text)
+    }
+
+    func uaSnippetPlainText(_ item: SearchResult) -> String {
+        expandedSnippet(item).text
+    }
+
+    func uaOpenURL(_ url: URL) {
+        NSWorkspace.shared.open(url)
+    }
+
+    func uaRunWorkflow(payloadText: String) {
+        runWorkflow(payloadText: payloadText, forced: "")
+    }
+
+    func uaOpenFile(_ path: String) {
+        openFile(path)
+    }
+
+    func uaClip(id: String) -> ClipItem? {
+        clips.first { $0.id.uuidString == id }
+    }
+}
+
+extension AppModel: SearchHost {
+    var searchQuery: String { query }
+    var searchLauncherVisible: Bool { launcherVisible }
+    var searchResultsEmpty: Bool { results.isEmpty }
+    var searchPreferences: Preferences { preferences }
+    var searchWorkflows: [Workflow] { workflows }
+    var searchFromHistory: Bool {
+        get { fromHistory }
+        set { fromHistory = newValue }
+    }
+    var searchHistoryCursor: Int? {
+        get { historyCursor }
+        set { historyCursor = newValue }
+    }
+    var searchTransient: SearchResult? {
+        get { transientItem }
+        set { transientItem = newValue }
+    }
+    func makeSearchContext(files: [FileHit], definition: String?, spellSuggestions: [String]) -> SearchContext {
+        makeSearchContext(files: files, definition: definition, spellSuggestions: spellSuggestions, forced: nil)
+    }
+    func searchInstall(_ rows: [SearchResult], resetSelection: Bool) {
+        results = rows
+        if resetSelection || !rows.indices.contains(selection) {
+            selection = 0
+        }
+        func icons(_ rows: ArraySlice<SearchResult>) -> [IconCache.Request] {
+            rows.flatMap { [$0.icon, $0.badge] }.compactMap(IconCache.Request.init(icon:))
+        }
+        IconCache.shared.prefetchResults(
+            visible: icons(rows.prefix(LauncherMetrics.visibleRows)),
+            rest: icons(rows.dropFirst(LauncherMetrics.visibleRows))
+        )
+        launcher?.layout()
+    }
+    func searchKnowledgeLatch(_ key: String, itemID: String) {
+        knowledge[key] = itemID
+    }
+    func searchSetSelection(_ id: String, _ stat: SelectionStat) {
+        selections[id] = stat
+    }
+    func searchSetQueryWeight(_ query: String, _ itemID: String, _ stat: SelectionStat) {
+        var bucket = queryWeights[query] ?? [:]
+        bucket[itemID] = stat
+        queryWeights[query] = bucket
+    }
+    func searchQueryWeight(_ query: String, _ itemID: String) -> SelectionStat? {
+        queryWeights[query]?[itemID]
+    }
+    func searchSelection(_ id: String) -> SelectionStat? {
+        selections[id]
+    }
+}
+
+extension AppModel: WorkflowHost {
+    var wfLauncherVisible: Bool { launcherVisible }
+    var wfGeneration: Int { searchCoordinator.generation }
+    var wfSelections: [String: SelectionStat] { selections }
+    var wfResultsEmpty: Bool { results.isEmpty }
+    var wfAutomaticDelay: TimeInterval { searchCoordinator.typingCadence.delay }
+    func wfDirectory(_ workflow: Workflow) -> URL? { workflowDirectory(workflow) }
+    func wfMissingWorkflow() {
+        debugLine = "The workflow could not be found."
+    }
+    func wfFinished(_ state: WorkflowRunState) {
+        for entry in state.logs {
+            let prefix = entry.isError ? "⚠︎" : "•"
+            let output = entry.output.isEmpty ? "" : "  ↳ " + entry.output.replacingOccurrences(of: "\n", with: " ")
+            debugLines.append("\(prefix) \(entry.title): \(entry.detail)\(output)")
+        }
+        debugLine = state.logs.last.map { "\($0.title): \($0.detail)" } ?? "Workflow finished"
+        applyWorkflowEffects(state.effects)
+        if !state.keepLauncherOpen, launcherVisible {
+            hideLauncher(reactivate: false)
+        }
     }
 }

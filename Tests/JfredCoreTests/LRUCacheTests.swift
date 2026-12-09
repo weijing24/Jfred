@@ -66,4 +66,35 @@ struct LRUCacheTests {
         cache.setValue(7, for: 7)
         #expect(cache.keysByRecency == [7])
     }
+
+    @Test func concurrentReadersAndWritersKeepTheLimits() async {
+        let cache = LRUCache<Int, Int>(countLimit: 32, costLimit: 64)
+        await withTaskGroup(of: Void.self) { group in
+            for worker in 0..<8 {
+                group.addTask {
+                    for step in 0..<300 {
+                        let key = (worker * 17 + step) % 48
+                        cache.setValue(worker * 1_000 + step, for: key, cost: 1)
+                        _ = cache.value(for: key)
+                        _ = cache.contains(key)
+                        _ = cache.count
+                        _ = cache.totalCost
+                        if step % 19 == 0 {
+                            cache.removeValue(for: key)
+                        }
+                        if step % 80 == 0 {
+                            _ = cache.keysByRecency
+                        }
+                    }
+                }
+            }
+        }
+        #expect(cache.count <= 32)
+        #expect(cache.count == cache.keysByRecency.count)
+        #expect(cache.totalCost >= 0)
+        #expect(cache.totalCost <= 64 || cache.count == 1)
+        cache.removeAll()
+        #expect(cache.count == 0)
+        #expect(cache.totalCost == 0)
+    }
 }

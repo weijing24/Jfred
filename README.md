@@ -18,15 +18,15 @@ Jfred 1.1 把启动器和偏好设置的外观对齐到当前 macOS 的设计语
 
 Jfred 1.0 是一次正式发布：把启动器里已经做稳的能力收在同一个快捷键下，数据仍然只留在这台 Mac 上，不需要账号。
 
-**启动与搜索。** 同时匹配应用、文件、网页搜索、系统命令和你启用的其他来源，并按使用习惯排序；空查询时可以先看到最近用过的应用和剪贴板条目。
+**启动与搜索。** 同时匹配应用、文件、网页搜索、系统命令和你启用的其他来源，并按使用习惯排序；空查询时可以先看到最近用过的应用和剪贴板条目。Search co-ranks non-exclusive workflow keywords with web keywords, applies per-query SQLite Knowledge weights (and honours `skipknowledge`), keeps tier 3–4 fuzzy hits in a lower band, and streams Spotlight backfill into the result list.
 
 **剪贴板历史。** 右侧预览当前选中的文本、图片或文件。单击只用于选中并更新预览，双击或回车才会复制；滚轮不会误触发复制。
 
-**文本片段。** 为常用文字设置关键字，输入后自动展开，也可以在剪贴板查看器里搜索插入。
+**文本片段。** 为常用文字设置关键字，输入后自动展开，也可以在剪贴板查看器里搜索插入。Snippets store and paste RTF rich text, expand `{clipboard:N}` placeholders, and import or export `.alfredsnippets` archives.
 
 **文件搜索。** 用关键字查找，或直接输入路径浏览目录，需要时用 Quick Look 预览，或把文件送进通用操作。
 
-**工作流。** 用关键字、脚本、过滤器和动作搭处理链路，也可以导入兼容的工作流包。脚本过滤结果和只输入关键字时的补全行，都会尽量显示工作流自己的图标（包括 PNG、ICNS 和 PDF），而不是占位符。
+**工作流。** 用关键字、脚本、过滤器和动作搭处理链路，也可以导入兼容的工作流包。脚本过滤结果和只输入关键字时的补全行，都会尽量显示工作流自己的图标（包括 PNG、ICNS 和 PDF），而不是占位符。Export writes a real `.alfredworkflow` zip (an `info.plist` plus the workflow directory assets).
 
 **外观、快捷键与通用操作。** 内置主题可复制和微调；启动器热键、选中内容的通用操作热键，以及工作流自己的热键都可以在偏好设置里录制。
 
@@ -45,7 +45,7 @@ Jfred 1.0 是一次正式发布：把启动器里已经做稳的能力收在同�
 
 ## 剪贴板历史
 
-打开剪贴板查看器后，左侧是历史列表，右侧会预览当前选中的内容：图片按比例显示在白色画板里，并标出尺寸和大小；文件则显示图标和路径；文本保持原样。单击只用于选中并更新预览，双击或回车才会复制（并可按设置自动粘贴）。滚轮只滚动列表，不会误触发复制。密码管理器等来源默认不会进入历史。
+打开剪贴板查看器后，左侧是历史列表，右侧会预览当前选中的内容：图片按比例显示在白色画板里，并标出尺寸和大小；文件则显示图标和路径；文本保持原样。单击只用于选中并更新预览，双击或回车才会复制（并可按设置自动粘贴）。滚轮只滚动列表，不会误触发复制。密码管理器等来源默认不会进入历史。Clipboard Merging / Fast Append is implemented and configured under Preferences → Clipboard → Merging.
 
 <p align="center">
   <img src="docs/images/clipboard.png" alt="剪贴板历史列表与右侧图片预览">
@@ -53,7 +53,7 @@ Jfred 1.0 是一次正式发布：把启动器里已经做稳的能力收在同�
 
 ## 文本片段
 
-为常用文字设置关键字，输入后自动展开，也可以从剪贴板查看器里搜索并插入片段。片段可分组管理，支持声音和剪贴板恢复等展开选项。自动展开需要辅助功能权限。
+为常用文字设置关键字，输入后自动展开，也可以从剪贴板查看器里搜索并插入片段。片段可分组管理，支持声音和剪贴板恢复等展开选项。自动展开需要辅助功能权限。Rich-text snippets keep RTF, `{clipboard:N}` is filled from clipboard history, and collections can be imported or exported as `.alfredsnippets`.
 
 <p align="center">
   <img src="docs/images/snippets.png" alt="文本片段列表，显示关键字与展开内容">
@@ -69,7 +69,7 @@ Jfred 1.0 是一次正式发布：把启动器里已经做稳的能力收在同�
 
 ## 工作流
 
-用关键字、脚本、过滤器和动作搭一条自己的处理链路，也可以导入兼容的工作流包。在工作流页面里，可通过导入按钮、菜单或把文件拖进去完成导入；导入结果会显示成功或失败提示，包会被复制到 Jfred 自己的本地库中，不会改动你的其他数据。画布上可以编辑对象、连接和调试运行过程。
+用关键字、脚本、过滤器和动作搭一条自己的处理链路，也可以导入兼容的工作流包。在工作流页面里，可通过导入按钮、菜单或把文件拖进去完成导入；导入结果会显示成功或失败提示，包会被复制到 Jfred 自己的本地库中，不会改动你的其他数据。画布上可以编辑对象、连接和调试运行过程。Export writes a `.alfredworkflow` zip that contains `info.plist` and the workflow directory assets.
 
 <p align="center">
   <img src="docs/images/workflows.png" alt="工作流编辑画布，对象之间以连线组成处理链路">
@@ -125,17 +125,15 @@ Jfred 1.0 是一次正式发布：把启动器里已经做稳的能力收在同�
 
 ## 其他功能
 
-这些功能同样内置在 Jfred 中，可在偏好设置里单独开关：
+`FeatureID` lists 14 built-in features. Each one can be turned on or off in Preferences. Contacts (address book) and Music / iTunes Mini Player are not part of the app.
 
-- 计算器与单位换算
-- 词典与拼写
-- 自定义网页搜索、书签和浏览记录
-- 系统命令（休眠、退出应用、推出磁盘等，可逐项开关）
-- 把命令送到终端应用
-- 通讯录搜索
-- 音乐播放与迷你播放器
-- 1Password 书签
-- 文件与结果的预览
+- Calculator and unit conversion, with an optional thousands separator
+- Dictionary, including `spell` through `NSSpellChecker`
+- Custom web searches, plus bookmarks and history for Safari, Chrome, Firefox, Arc, Brave, and Edge
+- System commands (sleep, quit apps, eject volumes, and similar), each with its own switch
+- Send a command to a terminal app
+- 1Password bookmarks
+- File and result previews
 
 ## 安装
 
@@ -148,6 +146,12 @@ Jfred 1.0 是一次正式发布：把启动器里已经做稳的能力收在同�
 
 - macOS 14 或更高版本
 - 官方发布的磁盘镜像目前为 Apple Silicon（arm64）
+
+## Source layout
+
+`Sources/JfredCore` has 32 Swift files. `Sources/Jfred` has 43. The app side splits work across five coordinators: `SearchCoordinator`, `ClipboardCoordinator`, `WorkflowCoordinator`, `HotkeyCoordinator`, and `UniversalActionsCoordinator`. Shared storage and browser/snippet packages live in `LocalSQLiteStore`, `BrowserData`, and `SnippetPackage`.
+
+`./scripts/test.sh` runs 270 tests in 37 suites: 251 in `JfredCoreTests` and 19 in `JfredAppTests`.
 
 ## 从源码构建
 

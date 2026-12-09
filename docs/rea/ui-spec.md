@@ -42,12 +42,14 @@ Jfred 的 10 套主题与此一一对应：Alfred、Alfred Dark、Alfred Modern�
 - 动作按结果类型生成：
   - App / 文件：Open、Reveal in Finder、Copy Path、Copy Name、Quick Look、Large Type。
   - URL：Open URL、Open in Default Browser、Copy URL、Large Type。
-  - 联系人：Open Contact、Copy Email or Phone、Large Type。
+  - Alfred also lists contact rows (Open Contact, Copy Email or Phone, Large Type). Jfred does not search the address book and does not build those actions.
   - 剪贴板：Paste、Copy、Large Type。
   - 计算/复制/片段：Paste、Copy、Large Type。
 - 面板复用主题的行高、选中背景与字号，宽度不额外扩展。
 
 ## Features 列表
+
+This table is Alfred Preferences. Jfred's `FeatureID` has 14 cases and omits Contacts and Music. There is no Contacts permission row and no Music Mini Player.
 
 | # | 标题 | 副标题 |
 | --- | --- | --- |
@@ -75,23 +77,21 @@ Jfred 的 10 套主题与此一一对应：Alfred、Alfred Dark、Alfred Modern�
 | Default Results | Default Results | These are the main results Alfred presents by default, and where he looks for them. |
 | File Search | File Search | Using the file search keywords is the best way to find files; it keeps the default results both fast and focused. |
 | Clipboard History | Clipboard History | Automatically store copied items in a searchable clipboard history. |
-| Contacts | Contacts | Search and view your Apple Address Book. |
-| Music | Music | Take control of Music.app to find and play your favourite music, or let Alfred pick for you. |
-| Dictionary | Dictionary | Look up words in Alfred or macOS's dictionary and paste them into another application. |
+| Dictionary | Dictionary | Look up words in Alfred or macOS's dictionary and paste them into another application. Jfred's `spell` keyword uses `NSSpellChecker`. |
 | Terminal | Terminal | Quickly open the terminal and run shell commands. |
 | Large Type | Large Type | Show text and results in large characters across your screen. |
 | Previews | Previews | Customise usage of macOS Quick Look, and how Alfred displays file previews. |
 
 ## 已对齐的页面结构
 
-- **Default Results**：Applications / Essentials（Contacts、System Settings）/ Extras / Unintelligent / Search Scope / Fallbacks。
+- **Default Results**：Applications / Essentials / Extras / Unintelligent / Search Scope / Fallbacks. Jfred does not add an address-book Contacts source. File-type filters may still name “Contacts” or “Music” as file kinds.
 - **File Search**：Search / Navigation / Buffer / Advanced 四个 tab；Opening、Revealing、Inside、File Tags 关键词；Don't Show 列表；Result Limit。
-- **Clipboard**：History / Merging / Advanced 三个 tab；三类保留项（Text/Images/File Lists 各自时长）；Viewer Hotkey/Keyword；Clear Keyword；Snippets；Universal；Merging 的 Fast append、分隔符、声音、回写剪贴板；Advanced 的 Max Clip Size、Concealed/Auto Generated、Unicode 匹配、Used 置顶、PNG、退出清空。
-- **Calculator**：Standard / Advanced（`=` 前缀）/ Input / Output / 千分位。
-- **Dictionary**：Define / Spell / Language / Paste on action / Only show dictionary words。
+- **Clipboard**：History / Merging / Advanced. Text, Images, and File Lists each have a retention time. Viewer Hotkey/Keyword, Clear Keyword, Snippets, and Universal stay on History. Merging implements Fast Append (separator, sound, write-back) and is wired in Preferences → Clipboard → Merging. Advanced covers Max Clip Size, Concealed/Auto Generated, Unicode matching, move-used-to-top, PNG, and clear-on-quit.
+- **Calculator**: Standard / Advanced (`=` prefix) / Input / Output. Thousands separators are optional (`calculatorUseGroupingSeparator`).
+- **Dictionary**: Define / Spell / Language / Paste on action / Only show dictionary words. `spell` uses `NSSpellChecker`.
 - **File Search**：支持 `/`、`~` 路径浏览（文件夹优先，↩ 进入）；Navigation 的 ←/→、↩ 打开 Finder、Previous Path；Buffer 的启用、清理、⇧⌥；Advanced 的 Home Folder、Copy Path 转义、AppleScript 直接运行、外置盘图标、Touch folders/aliases。
-- **Contacts**：Contacts / Email / Advanced 三个 tab；Open Contacts / Display / Maps / Email 模式（mail/Gmail/custom）/ URL handler / 权限状态。
-- **Music**：General / Keywords / Advanced 三个 tab；Mini Player 开关与 keyword、Playback、Now Playing、Play/Pause/Previous/Next。
+- **Web Bookmarks**：Safari, Chrome, Firefox, Arc, Brave, and Edge. History databases and Firefox bookmarks are read from a temporary read-only SQLite snapshot that includes `-wal` and `-shm`.
+- **Snippets**：Viewer Hotkey, keyword, RTF rich text, `{clipboard:N}` placeholders, and `.alfredsnippets` import/export (zip-slip checked).
 - **System**：每个命令的 enable + confirm + keyword；Eject / Eject All / 排除卷。
 - **Universal Actions**：General / Actions 两 tab；Show Actions 的 →/fn/ctrl/⌘ 开关、Selection Hotkey、Action Ordering；全局 ⌥⌘\ 读取选中文本/Finder 文件并弹出动作面板。
 - **Appearance**：290pt 主题列表、80×50 缩略图、实时预览；支持 `.alfredappearance` 导入/导出、自定义主题与 Options 编辑器（宽度/圆角/内边距/字号/颜色）。
@@ -106,7 +106,7 @@ Jfred 的 10 套主题与此一一对应：Alfred、Alfred Dark、Alfred Modern�
 
 ## 已知未对齐
 
-- Music Mini Player 已有独立暗色面板（420×560）、当前曲目专辑封面与播放列表搜索；没有完整的专辑/播放列表浏览。
+- Contacts and Music are not Jfred pages. There is no Mini Player, album art, or address-book viewer.
 - Powerpack 与 Remote 已从产品中移除，不再提供说明页、本地 HTTP 服务或 QR 配对；Alfred 的私有 iOS 配对协议本来就不做。
 - Help 只保留本机排障与诊断，不再逐字复刻 Alfred 营销页。
 - Appearance 的实时主题预览、Help 的诊断内容只做了结构级对齐。

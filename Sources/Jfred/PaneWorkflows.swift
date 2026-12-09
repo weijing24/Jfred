@@ -308,7 +308,7 @@ struct WorkflowsPane: View {
         .disabled(model.workflowDirectory(workflow) == nil)
         Divider()
         Button("Duplicate") { model.duplicateWorkflow(workflow.id) }
-        Button("Export JSON…") { export(workflow, metadataOnly: false) }
+        Button("Export Workflow…") { export(workflow, metadataOnly: false) }
         Button("Export Metadata…") { export(workflow, metadataOnly: true) }
         Button("Reload Workflows") { model.reloadWorkflowsFromAlfred() }
         Divider()
@@ -401,17 +401,28 @@ struct WorkflowsPane: View {
     private func export(_ workflow: Workflow, metadataOnly: Bool) {
         let panel = NSSavePanel()
         let base = workflow.name.replacingOccurrences(of: "/", with: "-")
-        panel.nameFieldStringValue = base + (metadataOnly ? " Metadata.json" : ".jfred-workflow.json")
-        panel.allowedContentTypes = [.json]
+        if metadataOnly {
+            panel.nameFieldStringValue = base + " Metadata.json"
+            panel.allowedContentTypes = [.json]
+        } else {
+            panel.nameFieldStringValue = base + ".alfredworkflow"
+            var types: [UTType] = []
+            if let type = UTType("com.runningwithcrayons.alfred.workflow") {
+                types.append(type)
+            }
+            if let type = UTType(filenameExtension: "alfredworkflow"), !types.contains(type) {
+                types.append(type)
+            }
+            if types.isEmpty == false {
+                panel.allowedContentTypes = types
+            }
+        }
         presentFilePanel(panel) { url in
             writeExportedWorkflow(workflow, metadataOnly: metadataOnly, to: url)
         }
     }
 
     private func writeExportedWorkflow(_ workflow: Workflow, metadataOnly: Bool, to url: URL) {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data: Data?
         if metadataOnly {
             let metadata: [String: Any] = [
                 "name": workflow.name,
@@ -424,12 +435,36 @@ struct WorkflowsPane: View {
                 "objects": workflow.objects.count,
                 "connections": workflow.connections.count,
             ]
-            data = try? JSONSerialization.data(withJSONObject: metadata, options: [.prettyPrinted, .sortedKeys])
-        } else {
-            data = try? encoder.encode(workflow)
+            guard let data = try? JSONSerialization.data(withJSONObject: metadata, options: [.prettyPrinted, .sortedKeys]) else {
+                let message = "Could not export metadata for \(workflow.name)."
+                model.workflowImportStatus = message
+                model.presentWorkflowImportAlert(title: "Workflow export failed", message: message)
+                return
+            }
+            do {
+                try data.write(to: url, options: .atomic)
+                model.workflowImportStatus = "Exported metadata for \(workflow.name)."
+            } catch {
+                let message = "Could not write \(url.lastPathComponent)."
+                model.workflowImportStatus = message
+                model.presentWorkflowImportAlert(title: "Workflow export failed", message: message)
+            }
+            return
         }
-        guard let data else { return }
-        try? data.write(to: url, options: .atomic)
+
+        let destination = url.pathExtension.lowercased() == "alfredworkflow" ? url : url.appendingPathExtension("alfredworkflow")
+        do {
+            try WorkflowPackage.export(workflow: workflow, directory: model.workflowDirectory(workflow), to: destination)
+            model.workflowImportStatus = "Exported \(workflow.name)."
+        } catch let error as WorkflowPackage.ExportError {
+            let message = "Could not export \(workflow.name). \(error.errorDescription)"
+            model.workflowImportStatus = message
+            model.presentWorkflowImportAlert(title: "Workflow export failed", message: message)
+        } catch {
+            let message = "Could not export \(workflow.name)."
+            model.workflowImportStatus = message
+            model.presentWorkflowImportAlert(title: "Workflow export failed", message: message)
+        }
     }
 
     private var emptyState: some View {
