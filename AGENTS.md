@@ -52,3 +52,13 @@ feat: Rebuild workflows around Alfred object graphs
 - Fix disabled workflow styling and Configure Workflow behavior
 - Add REA evidence, documentation and regression tests
 ```
+
+## UI and visual refactoring
+
+Jfred aims for a quiet, native macOS aesthetic inspired by Alfred. When refactoring or adding features to existing SwiftUI/AppKit views:
+
+- **Preserve existing chrome when splitting or rewriting views**: Audit the prior implementation (`git show` / diff) and carry over spacing, alignment spacers, corner-radius clipping, shadows, icon tints, and contrast ratios unless the task explicitly calls for a visual redesign.
+- **Avoid permanent toolbars and visual clutter**: Do not insert extra toolbars, debug strips, or permanent chrome between headers and canvases. Keep secondary actions in keyboard shortcuts and native `.contextMenu` menus; show transient indicators (such as zoom reset badges or validation toasts) only when active or away from defaults.
+- **Use progressive disclosure for canvas affordances**: Keep idle nodes visually clean. Hide connection ports, branch labels, and editing handles by default, revealing lightweight controls only on hover or during an active drag/link gesture.
+- **Keep compound elements visually unified and legible**: Clip attached elements (such as node notes) inside the parent card's rounded shape and border, and verify foreground/background text contrast on both light and dark surfaces.
+- **Verify UI changes beyond unit tests**: Passing `swift test` does not catch visual regressions. Before finishing a view refactor, explicitly review the SwiftUI layout/styling diff against the previous version for spacing, alignment, clipping, contrast, and idle-state cleanliness.
