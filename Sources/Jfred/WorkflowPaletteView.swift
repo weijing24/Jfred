@@ -30,11 +30,29 @@ struct WorkflowPaletteView: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 11))
                     .foregroundStyle(WorkflowChrome.primary)
+                Button {
+                    model.workflowPaletteExpanded = Set(sections.map(\.0))
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(WorkflowChrome.secondary)
+                }
+                .buttonStyle(.plain)
+                Button {
+                    model.workflowPaletteExpanded = []
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(WorkflowChrome.secondary)
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 10)
             .frame(height: 38)
             .background(WorkflowChrome.rail)
             .overlay(alignment: .bottom) { Rectangle().fill(WorkflowChrome.hairline).frame(height: 1) }
+
+            Color.clear.frame(height: 52)
 
             ScrollView {
                 VStack(spacing: 0) {
@@ -89,6 +107,9 @@ struct WorkflowPaletteView: View {
                         .frame(width: 10)
                     Text(title).font(.system(size: 12, weight: .semibold))
                     Spacer()
+                    Image(systemName: "rectangle.on.rectangle")
+                        .font(.system(size: 9))
+                        .foregroundStyle(WorkflowChrome.secondary)
                 }
                 .foregroundStyle(WorkflowChrome.primary)
                 .padding(.horizontal, 10)
@@ -124,7 +145,7 @@ struct WorkflowPaletteView: View {
                 Spacer(minLength: 2)
                 Image(systemName: sections[0].1.contains(kind) ? "star.fill" : "star")
                     .font(.system(size: 9))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.5))
             }
             .padding(.horizontal, 9)
             .frame(height: 27)
