@@ -359,6 +359,82 @@ struct LauncherTheme: Identifiable {
     }
 }
 
+/// Workflow editor colors for the resolved Appearance. `isDark` selects
+/// Plan A+ (Alfred dark) or Plan B (native light).
+struct WorkflowPalette: Equatable {
+    var isDark: Bool
+
+    var canvas: Color { isDark ? Color(hex: 0x1D1D1F) : Color(hex: 0xF8F8FA) }
+    var sidebar: Color { isDark ? Color(hex: 0x222226) : Color(hex: 0xF1F1F4) }
+    var rail: Color { isDark ? Color(hex: 0x252529) : Color(hex: 0xECECF0) }
+    var header: Color { canvas }
+    var footer: Color { isDark ? Color(hex: 0x252529) : Color(hex: 0xECECF0) }
+    var well: Color { isDark ? Color(hex: 0x222226) : Color(hex: 0xF8F8FA) }
+    var elevated: Color { isDark ? Color(hex: 0x2A2A2E) : Color.white }
+    var hairline: Color { isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.08) }
+    var footerHairline: Color { isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.07) }
+    var selectedRow: Color { isDark ? Color.white.opacity(0.11) : Color.accentColor.opacity(0.13) }
+    var primary: Color { isDark ? Color(hex: 0xF2F2F4) : Color(hex: 0x1D1D1F) }
+    var secondary: Color { isDark ? Color(hex: 0x8E8E93) : Color(hex: 0x7A7A80) }
+    var filterFill: Color { isDark ? Color.white.opacity(0.08) : Color.white }
+    var filterStroke: Color { isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.09) }
+    var configureFill: Color { isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.06) }
+    var configureText: Color { isDark ? Color(hex: 0xE5E5EA) : Color(hex: 0x2C2C2E) }
+    var headerIcon: Color { isDark ? Color(hex: 0xC7C7CC) : Color(hex: 0x5C5C62) }
+    var nodeCard: Color { isDark ? Color(hex: 0xE9E9EB) : Color.white }
+    var nodeInk: Color { Color(hex: 0x262628) }
+    var automationCard: Color { isDark ? Color(hex: 0x38383C) : Color(hex: 0x3A3A3E) }
+    var argumentCard: Color { isDark ? Color(hex: 0xE5E5E7) : Color(hex: 0xF3F3F5) }
+    var nodeStroke: Color { isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10) }
+    var nodeSelectedStroke: Color { isDark ? Color(hex: 0x66A3FF) : Color.accentColor }
+    var nodeShadowOpacity: Double { isDark ? 0.34 : 0.07 }
+    var nodeShadowY: CGFloat { isDark ? 3 : 2 }
+    var noteBand: Color { isDark ? Color(hex: 0x303034) : Color(hex: 0xEFEFF3) }
+    var noteText: Color { isDark ? Color.white.opacity(0.88) : Color(hex: 0x3A3A3C) }
+    var noteSeparator: Color { isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.08) }
+    var connectionDefault: Color { isDark ? Color(hex: 0x7C7C82) : Color(hex: 0xA5A5AE) }
+    var connectionModifier: Color { isDark ? Color(hex: 0xD89E52) : Color(hex: 0xC88735) }
+    var connectionBranch: Color { isDark ? Color(hex: 0x9F7AEA) : Color(hex: 0x845EC2) }
+    var iconWell: Color { isDark ? Color(hex: 0x2A2A2E) : Color(hex: 0xE7E7EC) }
+    var windowBackground: Color { isDark ? Color(hex: 0x1D1D1F) : JfredColor.canvas }
+
+    func connectionColor(modifiers: Int, branched: Bool) -> Color {
+        if modifiers != 0 { return connectionModifier }
+        if branched { return connectionBranch }
+        return connectionDefault
+    }
+}
+
+private struct WorkflowPaletteKey: EnvironmentKey {
+    static let defaultValue = WorkflowPalette(isDark: false)
+}
+
+extension EnvironmentValues {
+    var workflowPalette: WorkflowPalette {
+        get { self[WorkflowPaletteKey.self] }
+        set { self[WorkflowPaletteKey.self] = newValue }
+    }
+}
+
+enum WorkflowSystemAppearance {
+    /// Real macOS appearance. `AppleInterfaceStyle` wins when it is set.
+    /// A missing key means Light mode once the preferences window exists,
+    /// because that window's `.preferredColorScheme` tints `NSApp.effectiveAppearance`.
+    @MainActor static func currentIsDark() -> Bool {
+        let style = UserDefaults.standard.string(forKey: "AppleInterfaceStyle")
+        let effective = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let trimmed = style?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty {
+            return WorkflowAppearance.systemIsDark(appleInterfaceStyle: trimmed, effectiveAppearanceIsDark: effective)
+        }
+        let preferencesForced = NSApp.windows.contains { $0.identifier?.rawValue == "preferences" }
+        return WorkflowAppearance.systemIsDark(
+            appleInterfaceStyle: nil,
+            effectiveAppearanceIsDark: preferencesForced ? false : effective
+        )
+    }
+}
+
 extension Color {
     init(rgba: UInt32) {
         self.init(
@@ -496,19 +572,27 @@ struct HelpNote: View {
 
 struct WindowReader: NSViewRepresentable {
     var onResolve: (NSWindow) -> Void
+    var onUpdate: (NSWindow) -> Void = { _ in }
 
     func makeNSView(context: Context) -> NSView {
         let view = ProbeView()
         view.onResolve = onResolve
+        view.onUpdate = onUpdate
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        (nsView as? ProbeView)?.onResolve = onResolve
+        guard let probe = nsView as? ProbeView else { return }
+        probe.onResolve = onResolve
+        probe.onUpdate = onUpdate
+        if let window = probe.window {
+            probe.onUpdate?(window)
+        }
     }
 
     final class ProbeView: NSView {
         var onResolve: ((NSWindow) -> Void)?
+        var onUpdate: ((NSWindow) -> Void)?
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else { return }

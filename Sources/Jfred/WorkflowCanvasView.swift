@@ -10,6 +10,7 @@ enum WorkflowNodeMetrics {
 struct WorkflowCanvasView: View {
     var model: AppModel
     var workflowID: UUID
+    @Environment(\.workflowPalette) private var palette
 
     @State private var viewport = CanvasViewport()
     @State private var canvasSize = CGSize(width: 800, height: 600)
@@ -54,11 +55,14 @@ struct WorkflowCanvasView: View {
 
     private func canvas(in size: CGSize) -> some View {
         ZStack(alignment: .topLeading) {
-            WorkflowChrome.canvas
+            palette.canvas
                 .contentShape(Rectangle())
                 .gesture(backgroundGesture)
                 .onTapGesture { clearSelection() }
                 .contextMenu { canvasMenu }
+            if !palette.isDark {
+                WorkflowCanvasDotGrid(viewport: viewport)
+            }
             ForEach(workflow?.connections ?? []) { connection in
                 connectionLayer(connection)
             }
@@ -150,24 +154,25 @@ struct WorkflowCanvasView: View {
         let origin = viewOrigin(object)
         let breakpoint = workflow?.objects.firstIndex(where: { $0.id == object.id }).map { model.debugBreakpoints.contains($0) } ?? false
         let note = object.note.trimmingCharacters(in: .whitespacesAndNewlines)
-        let corner: CGFloat = object.kind == .argument ? 6 : 8
+        let shape = nodeShape(object.kind, scale: scale)
         VStack(spacing: 0) {
             nodeFace(object, size: size, scale: scale)
             if object.kind != .argument, !note.isEmpty {
                 Text(note)
                     .font(.system(size: 8.5 * scale))
-                    .foregroundStyle(Color.white.opacity(0.88))
+                    .foregroundStyle(palette.noteText)
                     .multilineTextAlignment(.center)
                     .lineLimit(4)
                     .padding(.horizontal, 7 * scale)
                     .padding(.vertical, 6 * scale)
                     .frame(width: size.width * scale)
-                    .background(Color(hex: 0x353535))
+                    .background(palette.noteBand)
+                    .overlay(alignment: .top) { Rectangle().fill(palette.noteSeparator).frame(height: 1) }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: corner * scale))
-        .overlay(RoundedRectangle(cornerRadius: corner * scale).stroke(selected ? Color(hex: 0x8AB4F8) : Color.black.opacity(0.6), lineWidth: selected ? 2 : 1))
-        .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+        .clipShape(shape)
+        .overlay(shape.stroke(selected ? palette.nodeSelectedStroke : palette.nodeStroke, lineWidth: selected ? 2 : 1))
+        .shadow(color: .black.opacity(palette.nodeShadowOpacity), radius: 6, y: palette.nodeShadowY)
         .overlay(alignment: .topLeading) {
             if breakpoint {
                 Circle().fill(Color.red).frame(width: 7 * scale, height: 7 * scale).padding(5 * scale)
@@ -191,46 +196,73 @@ struct WorkflowCanvasView: View {
     private func nodeFace(_ object: WorkflowObject, size: CGSize, scale: CGFloat) -> some View {
         let width = size.width * scale
         let height = size.height * scale
+        let ink = textColor(for: object.kind)
         if object.kind == .argument {
             Image(systemName: "chevron.right")
                 .font(.system(size: 14 * scale, weight: .medium))
-                .foregroundStyle(Color(hex: 0x333333))
+                .foregroundStyle(ink)
                 .frame(width: width, height: height)
-                .background(RoundedRectangle(cornerRadius: 6 * scale).fill(Color(hex: 0xE5E5E5)))
+                .background(palette.argumentCard)
         } else {
             let caption = object.triggerCaption
-            VStack(spacing: caption.isEmpty ? 7 * scale : 4 * scale) {
+            let imageSide = (caption.isEmpty ? 38 : 32) * scale
+            let symbolSize = (caption.isEmpty ? 30 : 26) * scale
+            VStack(spacing: caption.isEmpty ? 6 * scale : 3 * scale) {
                 if !caption.isEmpty {
                     Text(caption)
-                        .font(.system(size: 10.5 * scale, weight: .semibold))
-                        .foregroundStyle(textColor(for: object.kind))
+                        .font(.system(size: 9.5 * scale, weight: .medium))
+                        .foregroundStyle(ink)
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
                         .minimumScaleFactor(0.7)
                         .padding(.horizontal, 6 * scale)
-                        .padding(.top, 5 * scale)
+                        .padding(.top, 4 * scale)
                 }
                 if let icon = objectIconImage(object, workflow: workflow) {
                     Image(nsImage: icon)
                         .resizable()
                         .interpolation(.high)
-                        .frame(width: (caption.isEmpty ? 44 : 36) * scale, height: (caption.isEmpty ? 44 : 36) * scale)
-                        .clipShape(RoundedRectangle(cornerRadius: 7 * scale))
+                        .frame(width: imageSide, height: imageSide)
+                        .clipShape(RoundedRectangle(cornerRadius: 6 * scale))
                 } else {
-                    Image(systemName: object.kind.symbol)
-                        .font(.system(size: (caption.isEmpty ? 36 : 28) * scale, weight: .regular))
-                        .foregroundStyle(textColor(for: object.kind))
+                    nodeSymbol(object.kind, size: symbolSize, ink: ink, scale: scale)
                 }
                 Text(object.kind.title)
-                    .font(.system(size: 10.5 * scale, weight: .medium))
-                    .foregroundStyle(textColor(for: object.kind))
+                    .font(.system(size: 10 * scale, weight: .medium))
+                    .foregroundStyle(ink)
                     .lineLimit(1)
                     .padding(.horizontal, 4 * scale)
-                    .padding(.bottom, caption.isEmpty ? 0 : 4 * scale)
+                    .padding(.bottom, caption.isEmpty ? 2 * scale : 4 * scale)
             }
             .frame(width: width, height: height)
-            .background(cardColor(for: object.kind))
+            .background(object.kind == .automationTask ? palette.automationCard : palette.nodeCard)
         }
+    }
+
+    private func nodeSymbol(_ kind: WorkflowObjectKind, size: CGFloat, ink: Color, scale: CGFloat) -> some View {
+        ZStack(alignment: .topTrailing) {
+            Image(systemName: kind.symbol)
+                .font(.system(size: size, weight: .regular))
+                .foregroundStyle(ink)
+            if kind == .notification {
+                Circle()
+                    .fill(Color(hex: 0x9F7AEA))
+                    .frame(width: max(5, 6.5 * scale), height: max(5, 6.5 * scale))
+                    .overlay(Circle().stroke(palette.nodeCard, lineWidth: max(0.6, scale)))
+                    .offset(x: 2 * scale, y: -1 * scale)
+            }
+        }
+    }
+
+    private func nodeShape(_ kind: WorkflowObjectKind, scale: CGFloat) -> UnevenRoundedRectangle {
+        let radii = WorkflowNodeCorners.radii(for: kind, scale: scale)
+        return UnevenRoundedRectangle(
+            topLeadingRadius: radii.topLeading,
+            bottomLeadingRadius: radii.bottomLeading,
+            bottomTrailingRadius: radii.bottomTrailing,
+            topTrailingRadius: radii.topTrailing,
+            style: .continuous
+        )
     }
 
     @ViewBuilder
@@ -269,7 +301,7 @@ struct WorkflowCanvasView: View {
                     if !port.label.isEmpty {
                         Text(port.label)
                             .font(.system(size: max(7, 8 * viewport.scale), weight: .medium))
-                            .foregroundStyle(Color(hex: 0x333333))
+                            .foregroundStyle(palette.nodeInk)
                             .lineLimit(1)
                             .frame(width: 52, alignment: .trailing)
                             .offset(x: -38)
@@ -347,12 +379,12 @@ struct WorkflowCanvasView: View {
         if !linkStatus.isEmpty {
             Text(linkStatus)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(WorkflowChrome.primary)
+                .foregroundStyle(palette.primary)
                 .lineLimit(1)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
-                .background(Capsule().fill(Color.white.opacity(0.94)))
-                .overlay(Capsule().stroke(Color.black.opacity(0.08), lineWidth: 1))
+                .background(Capsule().fill(palette.elevated))
+                .overlay(Capsule().stroke(palette.hairline, lineWidth: 1))
                 .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
                 .padding(.bottom, 12)
                 .allowsHitTesting(false)
@@ -393,18 +425,18 @@ struct WorkflowCanvasView: View {
                     .contentShape(path.strokedPath(StrokeStyle(lineWidth: 16, lineCap: .round)))
                     .onTapGesture { beginEditing(connection) }
                 Circle()
-                    .fill(Color(hex: 0x2B2B2B))
+                    .fill(palette.canvas)
                     .frame(width: 9, height: 9)
-                    .overlay(Circle().stroke(Color(hex: 0x8B8B8B), lineWidth: 1.5))
+                    .overlay(Circle().stroke(connectionColor(connection), lineWidth: 1.6))
                     .position(x: (ends.start.x + ends.end.x) / 2, y: (ends.start.y + ends.end.y) / 2)
                     .onTapGesture { beginEditing(connection) }
                 let label = connection.subtext.isEmpty ? modifierLabel(connection.modifiers) : connection.subtext
                 if !label.isEmpty {
                     Text(label)
                         .font(.system(size: max(8, 8 * viewport.scale), weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondary)
                         .padding(.horizontal, 3)
-                        .background(Capsule().fill(WorkflowChrome.canvas))
+                        .background(Capsule().fill(palette.canvas))
                         .position(x: (ends.start.x + ends.end.x) / 2, y: (ends.start.y + ends.end.y) / 2 - 10)
                         .allowsHitTesting(false)
                 }
@@ -740,31 +772,12 @@ struct WorkflowCanvasView: View {
         )
     }
 
-    private func cardColor(for kind: WorkflowObjectKind) -> Color {
-        switch kind {
-        case .hotkey, .dispatchKeyCombo: return Color(hex: 0xF6E6C8)
-        case .universalAction: return Color(hex: 0xE7EEF4)
-        case .openURL: return Color(hex: 0xB9E7B0)
-        case .notification: return Color(hex: 0xF5CDA8)
-        case .automationTask: return Color(hex: 0x4B4B4B)
-        case .conditional, .filter: return Color(hex: 0xF0D8E8)
-        case .clipboard, .largeType: return Color(hex: 0xE8DDF5)
-        case .argument, .junction: return Color(hex: 0xE8E8E8)
-        case .keyword, .scriptFilter, .listFilter, .fileFilter: return Color(hex: 0xE5E5E5)
-        case .textView, .gridView, .imageView, .pdfView: return Color(hex: 0xD7E8F7)
-        case .replace, .transform, .split: return Color(hex: 0xF8E7C2)
-        default: return Color(hex: 0xE5E5E5)
-        }
-    }
-
     private func textColor(for kind: WorkflowObjectKind) -> Color {
-        kind == .automationTask ? .white : Color(hex: 0x333333)
+        kind == .automationTask ? .white : palette.nodeInk
     }
 
     private func connectionColor(_ connection: WorkflowConnection) -> Color {
-        if connection.modifiers != 0 { return Color(hex: 0xE0A458) }
-        if connection.sourceOutputUID != nil { return Color(hex: 0x9B6BC4) }
-        return Color(hex: 0x8B8B8B)
+        palette.connectionColor(modifiers: connection.modifiers, branched: connection.sourceOutputUID != nil)
     }
 
     private func modifierLabel(_ modifiers: Int) -> String {
@@ -775,6 +788,35 @@ struct WorkflowCanvasView: View {
         if modifiers & Int(Hotkey.control) != 0 { parts.append("⌃") }
         if modifiers & Int(Hotkey.shift) != 0 { parts.append("⇧") }
         return parts.joined()
+    }
+}
+
+private struct WorkflowCanvasDotGrid: View {
+    var viewport: CanvasViewport
+
+    var body: some View {
+        Canvas { context, size in
+            let spacing = 18 * viewport.scale
+            guard spacing >= 2 else { return }
+            func phase(_ value: Double) -> CGFloat {
+                let remainder = CGFloat(value).truncatingRemainder(dividingBy: spacing)
+                return remainder < 0 ? remainder + spacing : remainder
+            }
+            let radius = max(0.45, 0.6 * viewport.scale)
+            let diameter = radius * 2
+            let shading = GraphicsContext.Shading.color(Color.black.opacity(0.065))
+            var x = phase(viewport.offset.x)
+            while x < size.width + diameter {
+                var y = phase(viewport.offset.y)
+                while y < size.height + diameter {
+                    let rect = CGRect(x: x - radius, y: y - radius, width: diameter, height: diameter)
+                    context.fill(Path(ellipseIn: rect), with: shading)
+                    y += spacing
+                }
+                x += spacing
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 

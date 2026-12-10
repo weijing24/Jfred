@@ -5,6 +5,7 @@ import JfredCore
 struct WorkflowDebuggerView: View {
     var model: AppModel
     var workflowID: UUID
+    @Environment(\.workflowPalette) private var palette
 
     @State private var filter = ""
     @State private var expanded: Set<Int> = []
@@ -30,24 +31,6 @@ struct WorkflowDebuggerView: View {
     var body: some View {
         if model.debuggerVisible {
             panel
-        } else {
-            Button {
-                model.debuggerVisible = true
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "ladybug").font(.system(size: 11))
-                    Image(systemName: "play.fill").font(.system(size: 8))
-                    Text("Debugger Stopped").font(.system(size: 10.5))
-                    Spacer()
-                }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 10)
-                .frame(height: 28)
-                .background(WorkflowChrome.rail)
-                .overlay(alignment: .top) { Rectangle().fill(WorkflowChrome.hairline).frame(height: 1) }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
         }
     }
 
@@ -56,22 +39,24 @@ struct WorkflowDebuggerView: View {
             HStack(spacing: 8) {
                 Image(systemName: "ladybug")
                     .font(.system(size: 11))
-                    .foregroundStyle(WorkflowChrome.secondary)
+                    .foregroundStyle(palette.secondary)
                 Text("Debugger")
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(WorkflowChrome.primary)
+                    .foregroundStyle(palette.primary)
                 TextField("Test query", text: model.bind(\.debugQuery))
                     .textFieldStyle(.plain)
                     .font(.system(size: 10.5))
                     .padding(.horizontal, 5)
                     .frame(width: 130, height: 20)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.white))
+                    .background(RoundedRectangle(cornerRadius: 4).fill(palette.filterFill))
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.filterStroke, lineWidth: 1))
                 TextField("Filter log", text: $filter)
                     .textFieldStyle(.plain)
                     .font(.system(size: 10.5))
                     .padding(.horizontal, 5)
                     .frame(width: 120, height: 20)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.white))
+                    .background(RoundedRectangle(cornerRadius: 4).fill(palette.filterFill))
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.filterStroke, lineWidth: 1))
                 Button("Run") { model.runWorkflowDebug(workflowID) }
                 Button("Step") { model.stepWorkflowDebug(workflowID) }
                 Button(breakpointTitle) { toggleBreakpoints() }
@@ -86,16 +71,16 @@ struct WorkflowDebuggerView: View {
             }
             .buttonStyle(.plain)
             .font(.system(size: 10.5))
-            .foregroundStyle(WorkflowChrome.primary)
+            .foregroundStyle(palette.primary)
             .padding(.horizontal, 10)
             .frame(height: 32)
-            .background(WorkflowChrome.rail)
+            .background(palette.rail)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     if rows.isEmpty {
                         Text(model.workflowDebugEntries.isEmpty ? "No debug output yet. Run the workflow or step a Debug object." : "No rows match the filter.")
                             .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     ForEach(rows, id: \.0) { index, entry in
@@ -106,9 +91,9 @@ struct WorkflowDebuggerView: View {
                 .padding(.vertical, 6)
             }
             .frame(height: 168)
-            .background(WorkflowChrome.well)
+            .background(palette.well)
         }
-        .overlay(alignment: .top) { Rectangle().fill(WorkflowChrome.hairline).frame(height: 1) }
+        .overlay(alignment: .top) { Rectangle().fill(palette.hairline).frame(height: 1) }
     }
 
     private func row(_ index: Int, _ entry: WorkflowDebugEntry) -> some View {
@@ -116,34 +101,34 @@ struct WorkflowDebuggerView: View {
             HStack(spacing: 8) {
                 Text(Self.stamp.string(from: entry.timestamp))
                     .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(WorkflowChrome.secondary)
+                    .foregroundStyle(palette.secondary)
                 Text(entry.objectTitle)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(WorkflowChrome.primary)
+                    .foregroundStyle(palette.primary)
                     .lineLimit(1)
                 Spacer(minLength: 6)
                 if !entry.query.isEmpty {
                     Text(entry.query)
                         .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(WorkflowChrome.secondary)
+                        .foregroundStyle(palette.secondary)
                         .lineLimit(1)
                 }
             }
             Text(entry.message.isEmpty ? entry.formatted : entry.message)
                 .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(WorkflowChrome.primary.opacity(0.9))
+                .foregroundStyle(palette.primary.opacity(0.9))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
             DisclosureGroup(isExpanded: expandedBinding(index)) {
                 if entry.variables.isEmpty {
                     Text("No variables in this snapshot.")
                         .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondary)
                 } else {
                     ForEach(entry.variables.keys.sorted(), id: \.self) { key in
                         Text("\(key): \(entry.variables[key] ?? "")")
                             .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(WorkflowChrome.primary)
+                            .foregroundStyle(palette.primary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
                     }
@@ -151,11 +136,11 @@ struct WorkflowDebuggerView: View {
             } label: {
                 Text("Variables (\(entry.variables.count))")
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(WorkflowChrome.secondary)
+                    .foregroundStyle(palette.secondary)
             }
         }
         .padding(6)
-        .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.72)))
+        .background(RoundedRectangle(cornerRadius: 5).fill(palette.elevated))
     }
 
     private func expandedBinding(_ index: Int) -> Binding<Bool> {

@@ -3,18 +3,6 @@ import SwiftUI
 import JfredCore
 import UniformTypeIdentifiers
 
-enum WorkflowChrome {
-    static let canvas = Color(hex: 0xF3F3F5)
-    static let sidebar = Color(hex: 0xECECF0)
-    static let rail = Color(hex: 0xE6E6EA)
-    static let header = Color(hex: 0xEFEFF2)
-    static let well = Color(hex: 0xE0E0E5)
-    static let hairline = Color.black.opacity(0.10)
-    static let selectedRow = Color.accentColor.opacity(0.16)
-    static let primary = Color(hex: 0x1D1D1F)
-    static let secondary = Color(hex: 0x6E6E73)
-}
-
 func artworkImage(from ref: WorkflowIconRef) -> NSImage? {
     switch ref {
     case .image(let path):
@@ -46,6 +34,7 @@ func objectIconImage(_ object: WorkflowObject, workflow: Workflow?) -> NSImage? 
 
 struct WorkflowsPane: View {
     var model: AppModel
+    @Environment(\.workflowPalette) private var palette
 
     @State private var dropTargeted = false
 
@@ -72,7 +61,7 @@ struct WorkflowsPane: View {
             }
         }
         .sheet(isPresented: model.bind(\.showTemplates)) { templateSheet }
-        .background(WorkflowChrome.canvas)
+        .background(palette.canvas)
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted, perform: handleWorkflowDrop)
         .overlay {
             if dropTargeted {
@@ -89,22 +78,22 @@ struct WorkflowsPane: View {
             HStack(spacing: 5) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11))
-                    .foregroundStyle(Color(hex: 0x8A8A8A))
+                    .foregroundStyle(palette.secondary)
                 ZStack(alignment: .leading) {
                     if model.workflowFilter.isEmpty {
-                        Text("Filter").font(.system(size: 12)).foregroundStyle(Color(hex: 0x8A8A8A))
+                        Text("Filter").font(.system(size: 12)).foregroundStyle(palette.secondary)
                     }
                     TextField("", text: model.bind(\.workflowFilter))
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
-                        .foregroundStyle(Color(hex: 0x333333))
+                        .foregroundStyle(palette.primary)
                 }
                 Menu {
                     workflowGearMenu
                 } label: {
                     Image(systemName: "gearshape")
                         .font(.system(size: 11))
-                        .foregroundStyle(Color(hex: 0x8A8A8A))
+                        .foregroundStyle(palette.secondary)
                         .frame(width: 22, height: 22)
                         .contentShape(Rectangle())
                 }
@@ -114,7 +103,8 @@ struct WorkflowsPane: View {
             }
             .padding(.horizontal, 7)
             .frame(height: 24)
-            .background(RoundedRectangle(cornerRadius: 5).fill(Color(hex: 0xF6F6F6)))
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(palette.filterFill))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(palette.filterStroke, lineWidth: 1))
             .padding(.horizontal, 8)
             .padding(.top, 8)
             .padding(.bottom, 6)
@@ -122,7 +112,7 @@ struct WorkflowsPane: View {
             if !model.workflowImportStatus.isEmpty {
                 Text(model.workflowImportStatus)
                     .font(.system(size: 10.5))
-                    .foregroundStyle(model.workflowImportStatus.hasPrefix("Could not") ? Color.orange : WorkflowChrome.primary)
+                    .foregroundStyle(model.workflowImportStatus.hasPrefix("Could not") ? Color.orange : palette.primary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 10)
                     .padding(.bottom, 4)
@@ -150,12 +140,12 @@ struct WorkflowsPane: View {
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 11))
-                .frame(width: 104, height: 28)
-                .background(WorkflowChrome.well)
+                .padding(.horizontal, 6)
+                .frame(height: 24)
                 Button("Help") { model.section = .help }
                     .buttonStyle(.plain)
                     .font(.system(size: 11))
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 6)
                 Spacer()
                 Button {
                     chooseWorkflowToImport()
@@ -189,14 +179,15 @@ struct WorkflowsPane: View {
                 .font(.system(size: 15, weight: .medium))
                 .frame(width: 24)
             }
-            .foregroundStyle(WorkflowChrome.primary)
+            .foregroundStyle(palette.primary)
             .padding(.horizontal, 6)
-            .frame(height: 28)
-            .background(WorkflowChrome.rail)
-            .overlay(alignment: .top) { Rectangle().fill(WorkflowChrome.hairline).frame(height: 1) }
+            .frame(height: 32)
+            .background(palette.footer)
+            .overlay(alignment: .top) { Rectangle().fill(palette.footerHairline).frame(height: 1) }
         }
         .frame(width: 253)
-        .background(WorkflowChrome.sidebar)
+        .background(palette.sidebar)
+        .overlay(alignment: .trailing) { Rectangle().fill(palette.hairline).frame(width: 1) }
     }
 
     private func workflowRow(_ workflow: Workflow) -> some View {
@@ -210,13 +201,13 @@ struct WorkflowsPane: View {
                     Image(nsImage: icon)
                         .resizable()
                         .interpolation(.high)
-                        .frame(width: 34, height: 34)
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .frame(width: 28, height: 28)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
                 } else {
                     Image(systemName: workflow.symbol)
-                        .font(.system(size: 13))
-                        .frame(width: 34, height: 34)
-                        .background(RoundedRectangle(cornerRadius: 7).fill(tintColor(workflow.tint)))
+                        .font(.system(size: 12))
+                        .frame(width: 28, height: 28)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(tintColor(workflow.tint)))
                         .foregroundStyle(.white)
                 }
                 VStack(alignment: .leading, spacing: 1) {
@@ -225,17 +216,23 @@ struct WorkflowsPane: View {
                         .lineLimit(1)
                     Text(workflow.isMissingBundle ? "Missing on disk" : (workflow.author.isEmpty ? "by You" : "by \(workflow.author)"))
                         .font(.system(size: 10.5))
-                        .foregroundStyle(workflow.isMissingBundle ? Color.orange.opacity(0.95) : WorkflowChrome.secondary)
+                        .foregroundStyle(workflow.isMissingBundle ? Color.orange.opacity(0.95) : palette.secondary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 9)
-            .frame(height: 42)
-            .foregroundStyle(WorkflowChrome.primary)
-            .opacity(workflow.enabled ? 1 : 0.55)
-            .saturation(workflow.enabled ? 1 : 0.15)
-            .background(model.selectedWorkflow == workflow.id ? WorkflowChrome.selectedRow : Color.clear)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 40, maxHeight: 40, alignment: .leading)
+            .foregroundStyle(palette.primary)
+            .opacity(workflow.enabled ? 1 : 0.45)
+            .saturation(workflow.enabled ? 1 : 0.2)
+            .background {
+                if model.selectedWorkflow == workflow.id {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(palette.selectedRow)
+                        .padding(.horizontal, 6)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -445,15 +442,15 @@ struct WorkflowsPane: View {
                     .frame(width: 70)
                     .foregroundStyle(Color.accentColor)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.system(size: 16, weight: .semibold)).foregroundStyle(WorkflowChrome.primary)
-                    Text(text).font(.system(size: 12)).foregroundStyle(WorkflowChrome.secondary)
+                    Text(title).font(.system(size: 16, weight: .semibold)).foregroundStyle(palette.primary)
+                    Text(text).font(.system(size: 12)).foregroundStyle(palette.secondary)
                 }
                 Spacer()
             }
             .padding(.horizontal, 18)
             .frame(height: 90)
-            .background(RoundedRectangle(cornerRadius: JfredMetrics.cardRadius, style: .continuous).fill(Color.white))
-            .overlay(RoundedRectangle(cornerRadius: JfredMetrics.cardRadius, style: .continuous).stroke(WorkflowChrome.hairline))
+            .background(RoundedRectangle(cornerRadius: JfredMetrics.cardRadius, style: .continuous).fill(palette.elevated))
+            .overlay(RoundedRectangle(cornerRadius: JfredMetrics.cardRadius, style: .continuous).stroke(palette.hairline))
         }
         .buttonStyle(.plain)
     }
@@ -558,6 +555,7 @@ struct WorkflowsPane: View {
 struct WorkflowEditor: View {
     var model: AppModel
     var workflowID: UUID
+    @Environment(\.workflowPalette) private var palette
 
     private var workflow: Workflow? {
         model.workflows.first { $0.id == workflowID }
@@ -575,7 +573,7 @@ struct WorkflowEditor: View {
             }
         }
         .frame(minWidth: 760, maxWidth: .infinity, minHeight: 520, maxHeight: .infinity)
-        .background(WorkflowChrome.canvas)
+        .background(palette.canvas)
         .onAppear {
             if model.selectedWorkflowObject == nil {
                 let first = workflow?.searchInputs.first?.id
@@ -594,19 +592,19 @@ struct WorkflowEditor: View {
                 Image(nsImage: icon)
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: 46, height: 46)
+                    .frame(width: 38, height: 38)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
             } else {
                 Image(systemName: workflow?.symbol ?? "bolt.fill")
-                    .font(.system(size: 23, weight: .regular))
+                    .font(.system(size: 18, weight: .regular))
                     .foregroundStyle(.white)
-                    .frame(width: 46, height: 46)
+                    .frame(width: 38, height: 38)
                     .background(RoundedRectangle(cornerRadius: 8).fill(tintColor))
             }
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text((workflow?.name ?? "Workflow") + (workflow?.enabled == false ? " - disabled" : ""))
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(WorkflowChrome.primary)
+                    .font(.system(size: 15.5, weight: .semibold))
+                    .foregroundStyle(palette.primary)
                     .lineLimit(1)
                 HStack(spacing: 8) {
                     Button("Configure Workflow...") {
@@ -614,14 +612,14 @@ struct WorkflowEditor: View {
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(WorkflowChrome.primary)
+                    .foregroundStyle(palette.configureText)
                     .padding(.horizontal, 8)
-                    .frame(height: 22)
+                    .frame(height: 20)
                     .contentShape(Rectangle())
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.06)))
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(palette.configureFill))
                     Text(workflow?.details.isEmpty == false ? workflow!.details : "Workflow \(workflow?.version ?? "")")
                         .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondary)
                         .lineLimit(1)
                 }
             }
@@ -631,9 +629,9 @@ struct WorkflowEditor: View {
                     .help("Workflow hotkey and details")
                 headerButton("square.and.arrow.up") { exportCurrentWorkflow() }
                     .help("Export")
-                headerButton("ladybug") { model.debuggerVisible.toggle() }
+                headerButton("ladybug", active: model.debuggerVisible) { model.debuggerVisible.toggle() }
                     .help("Debugger")
-                headerButton("list.bullet.rectangle") { model.workflowPaletteVisible.toggle() }
+                headerButton("list.bullet.rectangle", active: model.workflowPaletteVisible) { model.workflowPaletteVisible.toggle() }
                     .help("Objects palette")
                 Menu {
                     Button("Workflow Details...") { model.openWorkflowMetadata() }
@@ -646,7 +644,7 @@ struct WorkflowEditor: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 14))
-                        .foregroundStyle(WorkflowChrome.secondary)
+                        .foregroundStyle(palette.headerIcon)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
@@ -654,17 +652,20 @@ struct WorkflowEditor: View {
             }
         }
         .padding(.horizontal, 14)
-        .frame(height: 90)
-        .background(WorkflowChrome.header)
-        .overlay(alignment: .bottom) { Rectangle().fill(WorkflowChrome.hairline).frame(height: 1) }
+        .frame(height: 64)
+        .background(palette.header)
     }
 
-    private func headerButton(_ symbol: String, action: @escaping () -> Void) -> some View {
+    private func headerButton(_ symbol: String, active: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 14))
-                .foregroundStyle(WorkflowChrome.secondary)
-                .frame(width: 20, height: 20)
+                .font(.system(size: 14, weight: active ? .semibold : .regular))
+                .foregroundStyle(active ? (palette.isDark ? Color.white : Color.accentColor) : palette.headerIcon)
+                .frame(width: 22, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(active ? (palette.isDark ? Color.white.opacity(0.12) : Color.accentColor.opacity(0.14)) : Color.clear)
+                )
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -45,6 +45,7 @@ struct ScriptFilePreview: NSViewRepresentable {
 struct WorkflowConfigSheet: View {
     var model: AppModel
     var workflowID: UUID
+    @Environment(\.workflowPalette) private var palette
 
     private var workflow: Workflow? {
         model.workflows.first { $0.id == workflowID }
@@ -85,7 +86,7 @@ struct WorkflowConfigSheet: View {
                 Image(systemName: "puzzlepiece.extension")
                     .font(.system(size: 34))
                     .frame(width: 64, height: 64)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(Color(hex: 0xE5E5E5)))
+                    .background(RoundedRectangle(cornerRadius: 12).fill(palette.iconWell))
             }
             Text("No Workflow Configuration")
                 .font(.system(size: 15, weight: .semibold))
@@ -107,9 +108,10 @@ struct WorkflowConfigSheet: View {
         }
         .padding(24)
         .frame(width: 320, height: 360)
-        .background(Color(hex: 0xF2F2F2))
-        .foregroundStyle(Color(hex: 0x222222))
-        .preferredColorScheme(.light)
+        .background(palette.sidebar)
+        .foregroundStyle(palette.primary)
+        .preferredColorScheme(palette.isDark ? .dark : .light)
+        .presentationBackground(palette.sidebar)
     }
 
     private var metadataSheet: some View {
@@ -118,9 +120,10 @@ struct WorkflowConfigSheet: View {
             sheetFooter(help: nil)
         }
         .frame(width: 620, height: 680)
-        .background(Color(hex: 0xF2F2F2))
-        .foregroundStyle(Color(hex: 0x222222))
-        .preferredColorScheme(.light)
+        .background(palette.sidebar)
+        .foregroundStyle(palette.primary)
+        .preferredColorScheme(palette.isDark ? .dark : .light)
+        .presentationBackground(palette.sidebar)
     }
 
     @ViewBuilder
@@ -180,10 +183,10 @@ struct WorkflowConfigSheet: View {
             sheetFooter(help: object)
         }
         .frame(width: width, height: height)
-        .background(Color(hex: 0xF2F2F2))
-        .foregroundStyle(Color(hex: 0x1D1D1F))
-        .preferredColorScheme(.light)
-        .presentationBackground(Color(hex: 0xF2F2F2))
+        .background(palette.sidebar)
+        .foregroundStyle(palette.primary)
+        .preferredColorScheme(palette.isDark ? .dark : .light)
+        .presentationBackground(palette.sidebar)
     }
 
     private func sheetFooter(help object: WorkflowObject?) -> some View {
@@ -206,8 +209,8 @@ struct WorkflowConfigSheet: View {
         .font(.system(size: 11))
         .padding(.horizontal, 16)
         .frame(height: 46)
-        .background(Color(hex: 0xEDEDED))
-        .overlay(alignment: .top) { Rectangle().fill(Color.black.opacity(0.12)).frame(height: 1) }
+        .background(palette.footer)
+        .overlay(alignment: .top) { Rectangle().fill(palette.hairline).frame(height: 1) }
     }
 
     private var workflowDirectory: URL? {
@@ -570,7 +573,8 @@ struct WorkflowConfigSheet: View {
                 }
                 .frame(height: 26)
                 .padding(.horizontal, 8)
-                .background(RoundedRectangle(cornerRadius: 5).fill(Color.white))
+                .background(RoundedRectangle(cornerRadius: 5).fill(palette.elevated))
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(palette.hairline, lineWidth: 1))
             }
             field("Key character", model.bindWorkflowString(workflowID, object.id, "keychar"))
             field("Key code", Binding(
@@ -762,13 +766,13 @@ struct WorkflowConfigSheet: View {
             return artworkImage(from: WorkflowIcon.resolve(path: configured, workflowRoot: workflow.rootPath, workflowSymbol: workflow.symbol, objectUID: object.alfredUID))
         }()
         return ZStack {
-            RoundedRectangle(cornerRadius: 4).fill(Color.white)
+            RoundedRectangle(cornerRadius: 4).fill(palette.elevated)
             if let image {
                 Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(6)
             }
         }
         .frame(width: 70, height: 70)
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.black.opacity(0.15)))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.hairline))
         .onTapGesture { chooseUniversalActionIcon(object) }
         .onDrop(of: [.fileURL, .image], isTargeted: nil) { providers in
             loadUniversalActionIcon(object, providers)
@@ -801,6 +805,7 @@ struct WorkflowConfigSheet: View {
 struct WorkflowUserConfigSheet: View {
     var model: AppModel
     var workflowID: UUID
+    @Environment(\.workflowPalette) private var palette
     @State private var values: [String: String] = [:]
     @State private var loaded = false
 
@@ -838,13 +843,14 @@ struct WorkflowUserConfigSheet: View {
             }
             .padding(.horizontal, 16)
             .frame(height: 46)
-            .background(Color(hex: 0xEDEDED))
-            .overlay(alignment: .top) { Rectangle().fill(Color.black.opacity(0.12)).frame(height: 1) }
+            .background(palette.footer)
+            .overlay(alignment: .top) { Rectangle().fill(palette.hairline).frame(height: 1) }
         }
         .frame(width: 520, height: 620)
-        .background(Color(hex: 0xF2F2F2))
-        .foregroundStyle(Color(hex: 0x1D1D1F))
-        .preferredColorScheme(.light)
+        .background(palette.sidebar)
+        .foregroundStyle(palette.primary)
+        .preferredColorScheme(palette.isDark ? .dark : .light)
+        .presentationBackground(palette.sidebar)
         .onAppear {
             guard !loaded, let workflow else { return }
             loaded = true
@@ -1034,6 +1040,7 @@ private struct HotkeyTriggerForm: View {
     var model: AppModel
     var workflowID: UUID
     var objectID: UUID
+    @Environment(\.workflowPalette) private var palette
     @State private var tab = 0
     @State private var selectedBundle = ""
 
@@ -1081,7 +1088,7 @@ private struct HotkeyTriggerForm: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26)
                     .padding(.horizontal, 8)
-                    .background(RoundedRectangle(cornerRadius: 5).fill(Color.white))
+                    .background(RoundedRectangle(cornerRadius: 5).fill(palette.elevated))
                     .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color(hex: 0x8AB4F8), lineWidth: 1))
                     if code != 0 {
                         Button("Clear") { model.clearWorkflowObjectHotkey(workflowID, objectID) }.controlSize(.small)
@@ -1136,15 +1143,15 @@ private struct HotkeyTriggerForm: View {
                             }
                             .padding(.horizontal, 6)
                             .frame(height: 24)
-                            .background(selectedBundle == app.bundleID ? Color(hex: 0xD6E8F8) : Color.white)
+                            .background(selectedBundle == app.bundleID ? palette.selectedRow : palette.elevated)
                             .contentShape(Rectangle())
                             .onTapGesture { selectedBundle = app.bundleID }
                         }
                     }
                 }
                 .frame(height: 140)
-                .background(Color.white)
-                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.black.opacity(0.15)))
+                .background(palette.elevated)
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.hairline))
                 .onDrop(of: [.fileURL], isTargeted: nil) { providers in
                     loadDroppedApps(providers)
                     return true

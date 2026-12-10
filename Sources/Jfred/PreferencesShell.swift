@@ -1,23 +1,41 @@
+import Combine
 import SwiftUI
 import JfredCore
 
 struct PreferencesShell: View {
     var model: AppModel
+    @State private var systemIsDark = WorkflowSystemAppearance.currentIsDark()
+    @State private var preferencesWindow: NSWindow?
+
+    private var workflowIsDark: Bool {
+        WorkflowAppearance.isDark(
+            themeID: model.preferences.themeID,
+            customThemes: model.preferences.customThemes,
+            systemIsDark: systemIsDark
+        )
+    }
+
+    /// Dark chrome is limited to the Workflows section so the other panes stay light.
+    private var workflowChromeIsDark: Bool {
+        model.section == .workflows && workflowIsDark
+    }
 
     var body: some View {
         HStack(spacing: 0) {
-            IconRail(model: model)
+            IconRail(model: model, workflowDark: workflowChromeIsDark)
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .jfredWindowFill()
-        .preferredColorScheme(.light)
+        .modifier(PreferencesWindowFill(dark: workflowChromeIsDark))
+        .preferredColorScheme(workflowChromeIsDark ? .dark : .light)
+        .environment(\.workflowPalette, WorkflowPalette(isDark: workflowIsDark))
         .background(WindowReader { window in
+            preferencesWindow = window
             window.identifier = NSUserInterfaceItemIdentifier("preferences")
             window.title = ""
             window.toolbarStyle = .unified
             window.titlebarSeparatorStyle = .none
-            window.backgroundColor = NSColor(JfredColor.canvas)
+            applyWindowBackground(window)
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .visible
             if #available(macOS 26.0, *) {
@@ -32,6 +50,8 @@ struct PreferencesShell: View {
                 window.setFrame(frame, display: false)
             }
             model.notePreferencesWindow(window)
+        } onUpdate: { window in
+            applyWindowBackground(window)
         })
         .toolbar {
             PreferencesSearchToolbarItem(
@@ -43,6 +63,19 @@ struct PreferencesShell: View {
         .onChange(of: model.preferences) { old, _ in model.preferencesChanged(from: old) }
         .onChange(of: model.workflows) { _, _ in model.workflowsChanged() }
         .onChange(of: model.snippets) { _, _ in model.snippetsChanged() }
+        .onChange(of: workflowIsDark) { _, _ in
+            if let preferencesWindow { applyWindowBackground(preferencesWindow) }
+        }
+        .onChange(of: model.section) { _, _ in
+            if let preferencesWindow { applyWindowBackground(preferencesWindow) }
+        }
+        .onReceive(DistributedNotificationCenter.default().publisher(for: Notification.Name("AppleInterfaceThemeChangedNotification"))) { _ in
+            systemIsDark = WorkflowSystemAppearance.currentIsDark()
+        }
+    }
+
+    private func applyWindowBackground(_ window: NSWindow) {
+        window.backgroundColor = NSColor(workflowChromeIsDark ? Color(hex: 0x1D1D1F) : JfredColor.canvas)
     }
 
     private static var searchFieldWidth: CGFloat {
@@ -68,8 +101,21 @@ struct PreferencesShell: View {
     }
 }
 
+private struct PreferencesWindowFill: ViewModifier {
+    var dark: Bool
+
+    func body(content: Content) -> some View {
+        if dark {
+            content.background(Color(hex: 0x1D1D1F))
+        } else {
+            content.jfredWindowFill()
+        }
+    }
+}
+
 struct IconRail: View {
     var model: AppModel
+    var workflowDark: Bool = false
     private var top: [PrefSection] {
         PreferencesSidebar.topIDs.compactMap(PrefSection.init(rawValue:))
     }
@@ -86,9 +132,8 @@ struct IconRail: View {
                 .frame(width: 88)
                 .frame(maxHeight: .infinity)
                 .background {
-                    Color.clear
+                    railChrome
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .jfredSystemSidebar()
                         .ignoresSafeArea(.container, edges: [.top, .bottom])
                 }
                 .layoutPriority(2)
@@ -98,8 +143,19 @@ struct IconRail: View {
                 .padding(.top, 8)
                 .frame(width: 88)
                 .frame(maxHeight: .infinity)
-                .jfredSystemSidebar()
+                .background { railChrome }
                 .layoutPriority(2)
+        }
+    }
+
+    @ViewBuilder private var railChrome: some View {
+        if workflowDark {
+            Color(hex: 0x252529)
+                .overlay(alignment: .trailing) {
+                    Rectangle().fill(Color.white.opacity(0.07)).frame(width: 1)
+                }
+        } else {
+            Color.clear.jfredSystemSidebar()
         }
     }
 
@@ -139,16 +195,30 @@ struct IconRail: View {
                     .font(.system(size: 11))
                     .lineLimit(1)
             }
-            .foregroundStyle(model.section == section ? Color.accentColor : JfredColor.ink)
+            .foregroundStyle(railForeground(selected: model.section == section))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
             .background(
                 RoundedRectangle(cornerRadius: JfredMetrics.controlRadius, style: .continuous)
-                    .fill(model.section == section ? Color.accentColor.opacity(0.14) : Color.clear)
+                    .fill(railFill(selected: model.section == section))
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private func railForeground(selected: Bool) -> Color {
+        if workflowDark {
+            return selected ? Color.white : Color(hex: 0xA1A1A6)
+        }
+        return selected ? Color.accentColor : JfredColor.ink
+    }
+
+    private func railFill(selected: Bool) -> Color {
+        if workflowDark {
+            return selected ? Color.white.opacity(0.12) : Color.clear
+        }
+        return selected ? Color.accentColor.opacity(0.14) : Color.clear
     }
 }
 
