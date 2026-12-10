@@ -135,6 +135,79 @@ struct AppLayerRegressionTests {
         #expect(FileManager.default.fileExists(atPath: recent.path))
         #expect(FileManager.default.fileExists(atPath: kept.path))
     }
+
+    @Test func clipboardViewerKeepsItsFilterAndIgnoresQueryHistory() {
+        let model = AppModel()
+        model.persistsEdits = false
+        model.preferences.clipboardEnabled = true
+        model.preferences.clipboardSnippetsAtTop = false
+        model.preferences.clipboardSnippetsWhenSearching = false
+        model.preferences.showLatestQuery = true
+        model.preferences.storeTypedQuery = true
+        model.preferences.recentQueries = ["safari"]
+        model.preferences.lastQueryDate = Date()
+        let match = ClipItem(text: "test clip", date: Date(timeIntervalSince1970: 2))
+        let other = ClipItem(text: "other clip", date: Date(timeIntervalSince1970: 1))
+        model.clips = [match, other]
+
+        model.showClipboardViewer()
+        #expect(model.launcherVisible)
+        #expect(model.clipboardViewerActive)
+        #expect(!model.selectAllOnFocus)
+        #expect(model.query == "")
+        #expect(model.results.contains { $0.payload == match.id.uuidString })
+        #expect(model.results.contains { $0.payload == other.id.uuidString })
+
+        model.query = "test"
+        model.scheduleSearch()
+        #expect(model.clipboardViewerActive)
+        #expect(model.query == "test")
+        #expect(model.results.contains { $0.payload == match.id.uuidString })
+        #expect(!model.results.contains { $0.payload == other.id.uuidString })
+
+        model.query = ""
+        model.scheduleSearch()
+        #expect(model.clipboardViewerActive)
+        #expect(model.results.contains { $0.payload == match.id.uuidString })
+        #expect(model.results.contains { $0.payload == other.id.uuidString })
+
+        model.selection = 0
+        model.move(-1)
+        #expect(model.query == "")
+        #expect(model.clipboardViewerActive)
+        #expect(model.preferences.recentQueries == ["safari"])
+
+        model.query = "test"
+        model.toggleLauncher()
+        #expect(model.launcherVisible)
+        #expect(!model.clipboardViewerActive)
+        #expect(model.query == "")
+        #expect(!model.selectAllOnFocus)
+
+        model.showClipboardViewer()
+        #expect(model.query == "")
+        #expect(model.clipboardViewerActive)
+        model.query = "test"
+        model.hideLauncher(reactivate: false)
+        #expect(!model.launcherVisible)
+        #expect(!model.clipboardViewerActive)
+        #expect(model.query == "")
+        #expect(model.results.isEmpty)
+        #expect(model.searchCoordinator.renderedQuery == "")
+        #expect(!model.selectAllOnFocus)
+
+        model.showLauncher()
+        #expect(!model.clipboardViewerActive)
+        #expect(model.query == "safari")
+        #expect(model.selectAllOnFocus)
+
+        model.hideLauncher(reactivate: false)
+        model.showClipboardViewer()
+        model.showClipboardViewer()
+        #expect(!model.launcherVisible)
+        #expect(!model.clipboardViewerActive)
+        #expect(model.query == "")
+    }
 }
 
 @MainActor

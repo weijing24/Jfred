@@ -116,15 +116,65 @@ struct SearchCoordinatorTests {
         #expect(store.loadQueryWeights()[fold("Secret")] == nil)
         #expect(store.loadSelections()["item-skip"] == nil)
     }
+
+    @Test func clipboardViewerDoesNotHijackPathsOrFileKeywords() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("jfred-clip-view-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("x".utf8).write(to: root.appendingPathComponent("alpha.txt"))
+
+        let spotlight = ScriptedSpotlight()
+        let evaluator = RecordingEvaluator(rows: [row("should-not-run", title: "Should Not Run")])
+        let host = SearchHostDouble()
+        let coordinator = SearchCoordinator(evaluator: evaluator, spotlight: spotlight)
+        coordinator.host = host
+        host.preferences = quietPreferences()
+        host.clipboardViewerActive = true
+        let fileClip = ClipItem(text: "File", date: Date(), kind: "file", filePaths: [root.appendingPathComponent("alpha.txt").path])
+        let textClip = ClipItem(text: "open report draft", date: Date())
+        host.clips = [textClip, fileClip]
+        host.workflows = [workflow(name: "Open", keyword: "open")]
+        var workflowCalls: [[String]] = []
+        coordinator.syncWorkflows = { matches, _ in
+            workflowCalls.append(matches.map(\.workflow.name))
+        }
+
+        host.query = "open report"
+        coordinator.schedule()
+        #expect(host.installed.contains { $0.payload == textClip.id.uuidString && $0.kind == "clipboard" })
+        #expect(!host.installed.contains { $0.id == "should-not-run" || $0.id.hasPrefix("browse:") })
+        #expect(coordinator.renderedQuery == "\u{0}clipboard:open report")
+        #expect(spotlight.searchTokens.isEmpty)
+        #expect(workflowCalls == [[]])
+        #expect(await evaluator.queries == [])
+
+        host.query = root.path + "/"
+        coordinator.schedule()
+        #expect(host.installed.contains { $0.payload == fileClip.id.uuidString })
+        #expect(!host.installed.contains { $0.id.hasPrefix("browse:") })
+        #expect(coordinator.renderedQuery == "\u{0}clipboard:" + host.query)
+        #expect(spotlight.searchTokens.isEmpty)
+        #expect(workflowCalls == [[], []])
+
+        host.resultsEmpty = true
+        host.clipboardViewerActive = false
+        host.query = "open report"
+        coordinator.schedule()
+        await waitUntil { !spotlight.searchTokens.isEmpty }
+        #expect(coordinator.renderedQuery == "open report")
+        #expect(spotlight.searchTokens.count == 1)
+    }
 }
 
 @MainActor
 private final class SearchHostDouble: SearchHost {
     var query = ""
     var launcherVisible = true
+    var clipboardViewerActive = false
     var resultsEmpty = false
     var preferences = Preferences()
     var workflows: [Workflow] = []
+    var clips: [ClipItem] = []
     var searchFromHistory = false
     var searchHistoryCursor: Int?
     var searchTransient: SearchResult?
@@ -134,13 +184,14 @@ private final class SearchHostDouble: SearchHost {
     var weights: [String: [String: SelectionStat]] = [:]
 
     var searchQuery: String { query }
+    var searchClipboardViewerActive: Bool { clipboardViewerActive }
     var searchLauncherVisible: Bool { launcherVisible }
     var searchResultsEmpty: Bool { resultsEmpty }
     var searchPreferences: Preferences { preferences }
     var searchWorkflows: [Workflow] { workflows }
 
     func makeSearchContext(files: [FileHit], definition: String?, spellSuggestions: [String]) -> SearchContext {
-        SearchContext(preferences: preferences, files: files, definition: definition, spellSuggestions: spellSuggestions)
+        SearchContext(preferences: preferences, clips: clips, files: files, definition: definition, spellSuggestions: spellSuggestions)
     }
 
     func searchInstall(_ rows: [SearchResult], resetSelection: Bool) {

@@ -281,6 +281,74 @@ struct CoreTests {
         #expect(filtered.contains { $0.kind == "snippet" && $0.title == "Address" })
     }
 
+    @Test func clipboardViewerModeFiltersClipsWithoutLauncherCommands() {
+        var context = SearchContext()
+        context.clipboardViewerMode = true
+        context.preferences.clipboardEnabled = true
+        context.preferences.clipboardSnippetsAtTop = false
+        context.preferences.clipboardSnippetsWhenSearching = true
+        context.preferences.terminalPrefix = ">"
+        context.preferences.quickSearchEnabled = true
+        context.preferences.fileOpenEnabled = true
+        context.snippets = [Snippet(name: "Test Note", keyword: ";test", text: "hello test", autoExpand: true)]
+        let text = ClipItem(text: "test clip", date: Date(timeIntervalSince1970: 4))
+        let other = ClipItem(text: "other", date: Date(timeIntervalSince1970: 3))
+        let file = ClipItem(text: "File", date: Date(timeIntervalSince1970: 2), kind: "file", filePaths: ["/tmp/foo/report.txt"])
+        let image = ClipItem(text: "Image", date: Date(timeIntervalSince1970: 1), kind: "image", imageFile: "/tmp/shot.png", ocrText: "Invoice TEST")
+        context.clips = [text, other, file, image]
+        context.forcedResults = [SearchResult(id: "forced", title: "Forced", subtitle: "", icon: "symbol:circle", kind: "text", payload: "", category: "general", score: 9)]
+
+        let all = Search.results(for: "", context: context)
+        #expect(all.map(\.payload).filter { !$0.isEmpty } == [text.id.uuidString, other.id.uuidString, file.id.uuidString, image.id.uuidString])
+        #expect(!all.contains { $0.id == "forced" })
+
+        let filtered = Search.results(for: "TEST", context: context)
+        #expect(filtered.contains { $0.payload == text.id.uuidString })
+        #expect(filtered.contains { $0.payload == image.id.uuidString })
+        #expect(filtered.contains { $0.kind == "snippet" && $0.title == "Test Note" })
+        #expect(!filtered.contains { $0.payload == other.id.uuidString })
+        #expect(!filtered.contains { $0.payload == file.id.uuidString })
+
+        let byPath = Search.results(for: "/tmp/foo", context: context)
+        #expect(byPath.contains { $0.kind == "clipboard" && $0.payload == file.id.uuidString })
+        #expect(!byPath.contains { $0.kind == "folder" || $0.kind == "file" || $0.kind == "terminal" })
+        let byName = Search.results(for: "REPORT.TXT", context: context)
+        #expect(byName.contains { $0.payload == file.id.uuidString })
+
+        let terminal = Search.results(for: "> ls", context: context)
+        #expect(terminal.first?.id == "clipboard:empty")
+        #expect(terminal.first?.title == "No matching clipboard history")
+        #expect(terminal.first?.subtitle == "No clips match \"> ls\"")
+        #expect(terminal.allSatisfy { $0.kind != "terminal" })
+
+        let quick = Search.results(for: " open", context: context)
+        #expect(quick.first?.id == "clipboard:empty")
+        #expect(quick.first?.title == "No matching clipboard history")
+        #expect(!quick.contains { $0.kind == "file" || $0.kind == "folder" })
+
+        let literalKeyword = Search.results(for: "clipboard", context: context)
+        #expect(literalKeyword.first?.title == "No matching clipboard history")
+
+        var legacy = context
+        legacy.clipboardViewerMode = false
+        legacy.forcedResults = nil
+        let clipKeyword = Search.results(for: "clip test", context: legacy)
+        #expect(clipKeyword.contains { $0.payload == text.id.uuidString })
+        #expect(clipKeyword.contains { $0.payload == image.id.uuidString })
+        #expect(clipKeyword.contains { $0.kind == "snippet" })
+        let clipboardKeyword = Search.results(for: "clipboard report.txt", context: legacy)
+        #expect(clipboardKeyword.contains { $0.payload == file.id.uuidString })
+        #expect(clipboardKeyword.allSatisfy { $0.kind != "terminal" })
+        let legacyTerminal = Search.results(for: "> ls", context: legacy)
+        #expect(legacyTerminal.first?.kind == "terminal")
+
+        var empty = context
+        empty.clips = []
+        empty.snippets = []
+        let none = Search.results(for: "", context: empty)
+        #expect(none.first?.title == "No clipboard history")
+    }
+
     @Test func clipboardTitlesKeepNewlinesAndDropObjectReplacement() {
         var context = SearchContext()
         context.preferences.clipboardEnabled = true

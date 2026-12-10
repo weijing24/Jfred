@@ -216,6 +216,14 @@ final class AppModel {
     var feature: FeatureID = .defaultResults
     var selectedWorkflow: UUID?
     var focusToken = 0
+    /// Alfred-style Clipboard History Viewer. The query is a filter, not a launcher search.
+    var clipboardViewerActive = false
+    /// Select the whole query when the field becomes first responder. Clipboard
+    /// viewer and prefilled keywords leave the caret at the end.
+    var selectAllOnFocus = false
+    var isClipboardViewerVisible: Bool {
+        clipboardViewerActive || ClipboardPreview.isViewerQuery(query, keyword: preferences.clipboardViewerKeyword)
+    }
     var featureSheet: FeatureSheet?
     var selectedScopePath: String?
     var workflowFilter = ""
@@ -276,7 +284,9 @@ final class AppModel {
     @ObservationIgnored let clipboardCoordinator = ClipboardCoordinator()
     @ObservationIgnored let workflowCoordinator = WorkflowCoordinator()
     @ObservationIgnored let searchCoordinator = SearchCoordinator()
-    private var previousApp: NSRunningApplication?
+    /// The app that was frontmost before Jfred. Read by launcher placement when
+    /// Jfred itself is frontmost, so the active-window screen stays the previous app.
+    private(set) var previousApp: NSRunningApplication?
     /// Bumped whenever the launcher is shown, hidden or given a transient
     /// item, so work that finishes later can tell the user has moved on.
     @ObservationIgnored private var launcherEpoch = 0
@@ -407,6 +417,17 @@ final class AppModel {
     }
 
     func toggleLauncher() {
+        if launcherVisible && clipboardViewerActive {
+            clipboardViewerActive = false
+            transientItem = nil
+            query = ""
+            selection = 0
+            selectAllOnFocus = false
+            focusToken += 1
+            scheduleSearch()
+            launcher?.layout(animated: false)
+            return
+        }
         if launcherVisible { hideLauncher(reactivate: true) } else { showLauncher() }
     }
 
@@ -419,12 +440,16 @@ final class AppModel {
         record(category: "hotkeys")
         previousApp = NSWorkspace.shared.frontmostApplication
         if previousApp?.bundleIdentifier == Bundle.main.bundleIdentifier { previousApp = nil }
+        clipboardViewerActive = false
+        var restoredLatest = false
         if preferences.showLatestQuery, let date = preferences.lastQueryDate, Date().timeIntervalSince(date) < 300, let latest = preferences.recentQueries.first {
             fromHistory = true
             query = latest
+            restoredLatest = !latest.isEmpty
         } else if query.isEmpty {
             results = []
         }
+        selectAllOnFocus = restoredLatest
         launcherVisible = true
         universalActionsCoordinator.resetActionPanel()
         focusToken += 1
@@ -436,6 +461,9 @@ final class AppModel {
 
     func hideLauncher(reactivate: Bool) {
         if launcherDragActive { return }
+        let wasClipboardViewer = clipboardViewerActive
+        clipboardViewerActive = false
+        selectAllOnFocus = false
         workflowCoordinator.cancelWorkflowViewWork()
         workflowCoordinator.activeWorkflowView = nil
         launcherEpoch += 1
@@ -444,7 +472,7 @@ final class AppModel {
         transientItem = nil
         launcherVisible = false
         universalActionsCoordinator.resetActionPanel()
-        if !preferences.showLatestQuery {
+        if !preferences.showLatestQuery || wasClipboardViewer {
             query = ""
             results = []
             selection = 0
@@ -480,7 +508,7 @@ final class AppModel {
     }
 
     func move(_ delta: Int) {
-        if query.isEmpty && (results.isEmpty || (delta < 0 && selection == 0)) {
+        if !clipboardViewerActive && query.isEmpty && (results.isEmpty || (delta < 0 && selection == 0)) {
             cycleHistory(delta)
             return
         }
@@ -506,7 +534,7 @@ final class AppModel {
     }
 
     func handleResultClick(index: Int, clickCount: Int) {
-        let viewer = ClipboardPreview.isViewerQuery(query, keyword: preferences.clipboardViewerKeyword)
+        let viewer = isClipboardViewerVisible
         switch ClipboardPreview.resultClickIntent(clickCount: clickCount, clipboardViewer: viewer) {
         case .select:
             selectIndex(index)
@@ -557,14 +585,51 @@ final class AppModel {
             writeClipboard(text)
             return
         }
+        if item.kind == "clipboard" {
+            copyClipToPasteboard(item)
+            return
+        }
+        if item.kind == "snippet" {
+            writeClipboard(expandedSnippet(item).text)
+            return
+        }
         writeClipboard(item.kind == "url" ? item.payload : item.subtitle)
+    }
+
+    /// Copies the real clip (text, files, or image bytes) and dismisses the launcher.
+    private func copyClipToPasteboard(_ item: SearchResult) {
+        guard let clip = clips.first(where: { $0.id.uuidString == item.payload }) else { return }
+        if clip.kind == "image" {
+            guard let stored = clip.imageFile, !stored.isEmpty else { return }
+            let path = SupportPaths.resolvedClipImagePath(stored, syncFolder: SupportPaths.configuredSyncFolder())
+            let imageType = clip.imageType
+            Task { @MainActor [weak self] in
+                guard let data = await ClipboardImageStore.shared.read(at: path) else { return }
+                ClipboardBoard.writeImage(data: data, type: imageType, to: NSPasteboard.general)
+                self?.hideLauncher(reactivate: true)
+            }
+            return
+        }
+        ClipboardBoard.write(clip, to: NSPasteboard.general)
+        hideLauncher(reactivate: true)
     }
 
     func largeTypeSelected() {
         guard results.indices.contains(selection) else { return }
         let item = results[selection]
+        let clipboardText: String? = {
+            guard item.kind == "clipboard", let clip = clips.first(where: { $0.id.uuidString == item.payload }) else { return nil }
+            if clip.kind == "image" {
+                return clip.ocrText.isEmpty ? clip.text : clip.ocrText
+            }
+            return clip.text
+        }()
         if preferences.largeTypeAutoHide {
             hideLauncher(reactivate: false)
+        }
+        if let clipboardText {
+            showLarge(clipboardText.isEmpty ? item.title : clipboardText)
+            return
         }
         if item.kind == "workflow", let text = workflowPresentation(item)?.largeTypeText, !text.isEmpty {
             showLarge(text)
@@ -615,6 +680,7 @@ final class AppModel {
     func completeSelected() {
         guard results.indices.contains(selection) else { return }
         let item = results[selection]
+        if clipboardViewerActive && item.kind == "clipboard" { return }
         if item.kind == "complete" {
             fromHistory = true
             query = item.payload
@@ -711,7 +777,10 @@ final class AppModel {
             hideLauncher(reactivate: false)
             openPlace(item.payload)
         case "snippets":
+            clipboardViewerActive = false
+            selectAllOnFocus = false
             query = preferences.snippetKeyword.trimmingCharacters(in: .whitespaces) + " "
+            focusToken += 1
             scheduleSearch()
         case "clipclear":
             if let minutes = Int(item.payload) { clearClipboardHistory(lastMinutes: minutes) } else { clearClipboardHistory() }
@@ -1129,7 +1198,8 @@ final class AppModel {
     private var preferencesCloseObserver: NSObjectProtocol?
 
     func preferencesWindow() -> NSWindow? {
-        NSApp.windows.first { window in
+        guard let app = NSApp else { return nil }
+        return app.windows.first { window in
             guard window.isVisible, !window.isKind(of: NSPanel.self) else { return false }
             return window.identifier?.rawValue == "preferences" || window.title.contains("Preferences")
         }
@@ -1309,6 +1379,7 @@ final class AppModel {
     }
 
     private func remember(_ item: SearchResult) {
+        if clipboardViewerActive || item.kind == "clipboard" { return }
         searchCoordinator.recordCommit(item, query: query, latch: preferences.topResultLatching)
         if preferences.storeTypedQuery && !query.trimmingCharacters(in: .whitespaces).isEmpty {
             preferences.recentQueries.removeAll { $0 == query }
@@ -1511,7 +1582,9 @@ final class AppModel {
         let text = (keyword.isEmpty ? "snip" : keyword) + " "
         showLauncher()
         fromHistory = false
+        selectAllOnFocus = false
         query = text
+        focusToken += 1
         scheduleSearch()
     }
 
@@ -1981,16 +2054,35 @@ final class AppModel {
 
     func showClipboardViewer() {
         guard preferences.clipboardEnabled else { return }
-        let keyword = preferences.clipboardViewerKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        let text = (keyword.isEmpty ? "clipboard" : keyword) + " "
-        if launcherVisible, query == text {
+        if launcherVisible && clipboardViewerActive {
             hideLauncher(reactivate: true)
             return
         }
-        showLauncher()
+        clipboardViewerActive = true
+        selectAllOnFocus = false
         fromHistory = false
-        query = text
+        transientItem = nil
+        query = ""
+        selection = 0
+        universalActionsCoordinator.resetActionPanel()
+        workflowCoordinator.cancelWorkflowViewWork()
+        workflowCoordinator.activeWorkflowView = nil
+        if launcherVisible {
+            focusToken += 1
+            scheduleSearch()
+            launcher?.layout(animated: false)
+            return
+        }
+        launcherEpoch += 1
+        searchCoordinator.beginSession()
+        previousApp = NSWorkspace.shared.frontmostApplication
+        if previousApp?.bundleIdentifier == Bundle.main.bundleIdentifier { previousApp = nil }
+        if previousApp != nil { sinkPreferencesBehindOtherApps() }
+        SnippetExpander.shared.setSuspended(true)
+        launcherVisible = true
+        focusToken += 1
         scheduleSearch()
+        launcher?.show()
     }
 
     func showSelectionActions() {
@@ -2547,6 +2639,7 @@ extension AppModel: HotkeyCoordinatorHost {
 
     func hotkeyShowLauncher(query: String) {
         if !launcherVisible { showLauncher() }
+        selectAllOnFocus = false
         self.query = query
         focusToken += 1
     }
@@ -2640,6 +2733,7 @@ extension AppModel: UniversalActionsHost {
 
 extension AppModel: SearchHost {
     var searchQuery: String { query }
+    var searchClipboardViewerActive: Bool { clipboardViewerActive }
     var searchLauncherVisible: Bool { launcherVisible }
     var searchResultsEmpty: Bool { results.isEmpty }
     var searchPreferences: Preferences { preferences }
@@ -2748,10 +2842,13 @@ extension AppModel: WorkflowEditing {
     }
     func editSearch(query: String, show: Bool) {
         let clamped = String(query.prefix(512))
+        selectAllOnFocus = false
         if show {
             showLauncher()
             fromHistory = false
+            selectAllOnFocus = false
             self.query = clamped
+            focusToken += 1
             scheduleSearch()
         } else {
             fromHistory = false

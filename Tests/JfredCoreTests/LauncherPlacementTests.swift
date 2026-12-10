@@ -78,4 +78,46 @@ struct LauncherPlacementTests {
         let again = placement.placedFrame(width: 919, height: 480, visibleFrames: [visible])
         #expect(again == wide)
     }
+
+    @Test func screenIndexForPointHitsTheInteriorOfEachDisplay() {
+        let frames = [main, side]
+        #expect(LauncherPlacement.screenIndex(forPoint: CGPoint(x: 100, y: 200), in: frames) == 0)
+        #expect(LauncherPlacement.screenIndex(forPoint: CGPoint(x: 2000, y: 400), in: frames) == 1)
+    }
+
+    /// `NSMouseInRect` is half-open, so maxX and maxY used to miss the display.
+    @Test func screenIndexForPointIncludesTheTopAndRightEdges() {
+        let frames = [main, side]
+        #expect(LauncherPlacement.screenIndex(forPoint: CGPoint(x: 2000, y: side.maxY), in: frames) == 1)
+        #expect(LauncherPlacement.screenIndex(forPoint: CGPoint(x: side.maxX, y: 400), in: frames) == 1)
+    }
+
+    @Test func screenIndexForPointPicksTheNearestDisplayOutsideEveryFrame() {
+        let frames = [main, side]
+        // Just past the secondary display's right edge.
+        #expect(LauncherPlacement.screenIndex(forPoint: CGPoint(x: side.maxX + 3, y: 500), in: frames) == 1)
+        // Dead corner above the shorter primary display, beside the taller secondary.
+        let corner = CGPoint(x: main.maxX - 40, y: main.maxY + 80)
+        #expect(LauncherPlacement.screenIndex(forPoint: corner, in: frames) == 1)
+        // Above the primary and far from the secondary, so the primary is nearer.
+        #expect(LauncherPlacement.screenIndex(forPoint: CGPoint(x: 20, y: main.maxY + 12), in: frames) == 0)
+    }
+
+    @Test func screenIndexForPointIsNilWhenThereAreNoFrames() {
+        #expect(LauncherPlacement.screenIndex(forPoint: CGPoint(x: 10, y: 10), in: []) == nil)
+    }
+
+    @Test func screenIndexContainingPicksTheLargestIntersection() {
+        let frames = [main, side]
+        // 440pt on the primary, 560pt on the secondary.
+        let spanning = CGRect(x: 1000, y: 200, width: 1000, height: 400)
+        #expect(LauncherPlacement.screenIndex(containing: spanning, in: frames) == 1)
+        let mostlyPrimary = CGRect(x: 1000, y: 200, width: 500, height: 400)
+        #expect(LauncherPlacement.screenIndex(containing: mostlyPrimary, in: frames) == 0)
+    }
+
+    @Test func screenIndexContainingIsNilWhenTheWindowIsOffScreen() {
+        let gone = CGRect(x: -4000, y: 400, width: 200, height: 120)
+        #expect(LauncherPlacement.screenIndex(containing: gone, in: [main, side]) == nil)
+    }
 }

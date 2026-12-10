@@ -5,6 +5,9 @@ public enum Search {
     public static let resultLimit = 40
 
     public static func results(for raw: String, context: SearchContext) -> [SearchResult] {
+        if context.clipboardViewerMode {
+            return clipboardViewerRows(clipQuery: raw.trimmingCharacters(in: .whitespacesAndNewlines), context: context)
+        }
         if raw.hasPrefix(" "), context.preferences.quickSearchEnabled {
             return cap(fileResults(query: raw.trimmingCharacters(in: .whitespacesAndNewlines), context: context), context: context)
         }
@@ -715,10 +718,15 @@ public enum Search {
         return merged.prefix(resultLimit).map(\.row)
     }
 
-    /// Clipboard viewer is its own result list. Newest clips stay first.
+    /// Keyword form (`clipboard …` / `clip …`). Dedicated viewer mode calls `clipboardViewerRows` directly.
     private static func clipboardViewerResults(for trimmed: String, context: SearchContext) -> [SearchResult]? {
         guard context.preferences.clipboardEnabled else { return nil }
         guard let clipQuery = argument(of: context.preferences.clipboardViewerKeyword, in: trimmed) ?? argument(of: "clip", in: trimmed) else { return nil }
+        return clipboardViewerRows(clipQuery: clipQuery, context: context)
+    }
+
+    /// Clipboard viewer is its own result list. Newest clips stay first.
+    private static func clipboardViewerRows(clipQuery: String, context: SearchContext) -> [SearchResult] {
         var rows: [SearchResult] = []
         if context.preferences.clipboardSnippetsAtTop, clipQuery.isEmpty {
             rows.append(make(
@@ -752,7 +760,11 @@ public enum Search {
         let filtered = context.clips.filter { clip in
             guard !clipQuery.isEmpty else { return true }
             let needle = fold(clipQuery)
-            return fold(clip.text).contains(needle) || fold(clip.ocrText).contains(needle)
+            if fold(clip.text).contains(needle) || fold(clip.ocrText).contains(needle) { return true }
+            guard clip.kind == "file" else { return false }
+            let paths = clip.filePaths ?? []
+            let names = paths.map { ($0 as NSString).lastPathComponent }
+            return fold((paths + names).joined(separator: "\n")).contains(needle)
         }
         var clips: [SearchResult] = []
         for clip in filtered {
@@ -804,16 +816,29 @@ public enum Search {
             rows.append(contentsOf: snippets)
         }
         if rows.isEmpty {
-            rows.append(make(
-                id: "clipboard:empty",
-                title: "No clipboard history",
-                subtitle: "Copies show up here after you copy something",
-                icon: "symbol:doc.on.clipboard",
-                kind: "text",
-                payload: "",
-                category: "clipboard",
-                score: 1
-            ))
+            if clipQuery.isEmpty {
+                rows.append(make(
+                    id: "clipboard:empty",
+                    title: "No clipboard history",
+                    subtitle: "Copies show up here after you copy something",
+                    icon: "symbol:doc.on.clipboard",
+                    kind: "text",
+                    payload: "",
+                    category: "clipboard",
+                    score: 1
+                ))
+            } else {
+                rows.append(make(
+                    id: "clipboard:empty",
+                    title: "No matching clipboard history",
+                    subtitle: "No clips match \"\(clipQuery)\"",
+                    icon: "symbol:doc.on.clipboard",
+                    kind: "text",
+                    payload: "",
+                    category: "clipboard",
+                    score: 1
+                ))
+            }
         }
         return Array(rows.prefix(resultLimit))
     }

@@ -28,6 +28,7 @@ actor SearchEvaluator: SearchEvaluating {
 @MainActor
 protocol SearchHost: AnyObject {
     var searchQuery: String { get }
+    var searchClipboardViewerActive: Bool { get }
     var searchLauncherVisible: Bool { get }
     var searchResultsEmpty: Bool { get }
     var searchPreferences: Preferences { get }
@@ -123,6 +124,18 @@ final class SearchCoordinator {
         builtinReady = false
         searching = false
 
+        if host.searchClipboardViewerActive {
+            var context = snapshot(host: host, raw: raw, files: [])
+            context.clipboardViewerMode = true
+            let rows = Search.results(for: raw, context: context)
+            builtin = rows
+            builtinReady = true
+            syncWorkflows?([], typingCadence.delay)
+            publish(rows, query: "\u{0}clipboard:\(raw)")
+            onRefreshSearching?()
+            return
+        }
+
         if let browser = fileBrowserResults(raw) {
             syncWorkflows?([], typingCadence.delay)
             builtin = browser
@@ -200,6 +213,11 @@ final class SearchCoordinator {
 
     func republish() {
         guard let host else { return }
+        if host.searchClipboardViewerActive {
+            publish(builtinReady ? builtin : [], query: "\u{0}clipboard:" + host.searchQuery)
+            onRefreshSearching?()
+            return
+        }
         let workflow = workflowRows?() ?? []
         if workflow.isEmpty, !builtinReady { return }
         publish(merge(workflow, builtinReady ? builtin : []), query: host.searchQuery)

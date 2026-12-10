@@ -7,6 +7,13 @@ import SwiftUI
 final class LauncherPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    /// `LauncherPlacement.placedFrame` already clamps to the target screen's
+    /// visibleFrame. Returning the rect unchanged stops AppKit from clamping a
+    /// cross-display `setFrame` against a stale screen, often `NSScreen.main`.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
 }
 
 @MainActor
@@ -25,11 +32,9 @@ final class LauncherController {
     private var pinnedTop: CGFloat?
     private var pinnedCenterX: CGFloat?
     private var hasPlaced = false
-    /// True while `setFrame` is ours. `didMove` is synchronous, so this stays
-    /// true for that notification and the anchor is left alone.
-    private var ignoreMove = false
+    /// Bumped by show, hide, and layout so a superseded height animation does not
+    /// count as the current placement.
     private var layoutToken = 0
-    private var outsideDrag: (mouse: NSPoint, origin: NSPoint)?
     private var localDrag: (mouse: NSPoint, origin: NSPoint)?
 
     init(model: AppModel) {
@@ -65,16 +70,6 @@ final class LauncherController {
         host.sizingOptions = []
         panel.contentView = host
         self.panel = panel
-        // Delivered synchronously on the posting thread. A queued observer runs
-        // after `ignoreMove` is cleared and saves the frame layout just applied,
-        // which is how the panel walked away from where it was dropped.
-        NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: nil) { [weak self] note in
-            nonisolated(unsafe) let object = note.object
-            MainActor.assumeIsolated {
-                guard let self, !self.ignoreMove, let window = object as? NSWindow else { return }
-                self.pin(top: window.frame.maxY, centerX: window.frame.midX)
-            }
-        }
         NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: panel, queue: nil) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.model.launcherDragActive, self.panel?.isVisible == false else { return }
@@ -125,34 +120,47 @@ final class LauncherController {
 
     func show() {
         guard let panel else { return }
+        localDrag = nil
         let placement = summonPlacement()
         pin(top: placement.top, centerX: placement.centerX)
         hasPlaced = true
-        layout(animated: false)
+        let frame = panelFrame(for: panel)
+        layoutToken += 1
+        // Always place, including when the rect already matches. A hidden panel
+        // can report the target frame while WindowServer still has it elsewhere.
+        panel.setFrame(frame, display: true, animate: false)
         // A nonactivating panel can take keystrokes without pulling other
         // Jfred windows, such as Preferences, in front of Finder.
+        // Ordering across a Space or fullscreen app can shift the panel after
+        // the first setFrame, so put the computed frame back if it moved.
         panel.orderFrontRegardless()
+        if panel.frame != frame {
+            panel.setFrame(frame, display: true, animate: false)
+        }
         panel.makeKey()
     }
 
     func cancelPanelDrag() {
-        outsideDrag = nil
         localDrag = nil
     }
 
-    func hide() { panel?.orderOut(nil) }
+    func hide() {
+        localDrag = nil
+        layoutToken += 1
+        panel?.orderOut(nil)
+    }
 
     /// `animated` only eases a height change of a panel that is already on screen.
     /// The hotkey path passes false so the window appears where it will stay.
+    /// Hidden panels are left alone; `show` places them when they open.
     func layout(animated: Bool = true) {
-        guard let panel, hasPlaced || pinnedTop != nil else { return }
+        guard let panel, panel.isVisible, hasPlaced || pinnedTop != nil else { return }
         let frame = panelFrame(for: panel)
         guard frame != panel.frame else { return }
         let heightDelta = abs(frame.height - panel.frame.height)
         let centerStable = abs(frame.midX - panel.frame.midX) < 0.5
         layoutToken += 1
         let token = layoutToken
-        ignoreMove = true
         if animated && panel.isVisible && heightDelta > 0.5 && centerStable {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.08
@@ -160,14 +168,12 @@ final class LauncherController {
                 panel.animator().setFrame(frame, display: true)
             } completionHandler: { [weak self] in
                 MainActor.assumeIsolated {
-                    guard let self, self.layoutToken == token else { return }
-                    self.ignoreMove = false
+                    guard self?.layoutToken == token else { return }
                 }
             }
             return
         }
         panel.setFrame(frame, display: true, animate: false)
-        ignoreMove = false
     }
 
     private func panelFrame(for panel: NSPanel) -> NSRect {
@@ -185,7 +191,7 @@ final class LauncherController {
         let buffer: CGFloat = model.fileBuffer.isEmpty ? 0 : 34
         let header = theme.paddingV + theme.queryBoxHeight + (rows > 0 ? 6 : theme.paddingV)
         let height = header + buffer + listHeight + (rows > 0 ? theme.paddingV : 0)
-        let preview = ClipboardPreview.isViewerQuery(model.query, keyword: model.preferences.clipboardViewerKeyword)
+        let preview = model.isClipboardViewerVisible
             ? LauncherMetrics.clipboardPreviewWidth
             : 0
         let width = theme.width + preview
@@ -207,15 +213,14 @@ final class LauncherController {
         if model.actionPanelVisible {
             return max(model.launcherActions.count, 1)
         }
-        if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !model.isClipboardViewerVisible {
             return 0
         }
         return max(model.results.count, 1)
     }
 
     func showLarge(_ text: String, size: Double, font: String) {
-        let mouse = NSEvent.mouseLocation
-        let mouseScreen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
+        let mouseScreen = screenUnderMouse()
         let target = model.preferences.largeTypeShowOnMouseScreen ? (mouseScreen ?? NSScreen.main) : NSScreen.main
         let panel = NSPanel(
             contentRect: target?.frame ?? NSRect(x: 0, y: 0, width: 800, height: 600),
@@ -240,21 +245,6 @@ final class LauncherController {
         largePanel = panel
     }
 
-    @discardableResult
-    private func placeInitially() -> Bool {
-        guard let panel else { return false }
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens.first
-        guard let screen else { return false }
-        let placement = LauncherPlacement.initial(on: screen.visibleFrame)
-        let frame = placement.placedFrame(width: panel.frame.width, height: panel.frame.height, visibleFrames: [screen.visibleFrame])
-        pin(top: frame.maxY, centerX: frame.midX)
-        ignoreMove = true
-        panel.setFrame(frame, display: false, animate: false)
-        ignoreMove = false
-        return true
-    }
-
     private func isOnVisibleScreen(_ frame: NSRect) -> Bool {
         LauncherPlacement.isOnScreen(frame, visibleFrames: visibleFrames())
     }
@@ -264,23 +254,12 @@ final class LauncherController {
         if model.launcherDragActive { return }
         let loc = NSEvent.mouseLocation
         switch event.type {
-        case .leftMouseDown:
-            if panel.frame.contains(loc) {
-                outsideDrag = model.activeWorkflowView == nil ? (loc, panel.frame.origin) : nil
-            } else {
-                outsideDrag = nil
-                model.hideLauncher(reactivate: false)
-            }
-        case .rightMouseDown:
+        case .leftMouseDown, .rightMouseDown:
+            // Clicks that miss the panel dismiss it. Overlapping frames from
+            // overlays are not a drag; only the local monitor moves the panel.
             if !panel.frame.contains(loc) {
                 model.hideLauncher(reactivate: false)
             }
-        case .leftMouseDragged:
-            guard let drag = outsideDrag else { return }
-            panel.setFrameOrigin(NSPoint(x: drag.origin.x + loc.x - drag.mouse.x, y: drag.origin.y + loc.y - drag.mouse.y))
-            rememberDraggedFrame(of: panel)
-        case .leftMouseUp:
-            outsideDrag = nil
         default:
             break
         }
@@ -288,7 +267,11 @@ final class LauncherController {
 
     private func localMouse(_ event: NSEvent) -> NSEvent? {
         guard let panel else { return event }
-        if model.launcherVisible, event.type == .leftMouseDown || event.type == .rightMouseDown {
+        if !model.launcherVisible || !panel.isVisible {
+            localDrag = nil
+            return event
+        }
+        if event.type == .leftMouseDown || event.type == .rightMouseDown {
             let inside = event.window === panel && panel.frame.contains(NSEvent.mouseLocation)
             if !inside {
                 model.hideLauncher(reactivate: false)
@@ -299,7 +282,7 @@ final class LauncherController {
         let loc = NSEvent.mouseLocation
         switch event.type {
         case .leftMouseDown:
-            if model.activeWorkflowView != nil || hitIsDragSource(event) {
+            if model.activeWorkflowView != nil || hitIsDragSource(event) || hitIsTextControl(event) {
                 localDrag = nil
                 return event
             }
@@ -344,7 +327,7 @@ final class LauncherController {
             scroll.scrollWheel(with: event)
             return nil
         }
-        let viewer = ClipboardPreview.isViewerQuery(model.query, keyword: model.preferences.clipboardViewerKeyword)
+        let viewer = model.isClipboardViewerVisible
         if viewer, let scroll = resultsScrollView(), pointerIsOverResultList(point, in: content) {
             scroll.scrollWheel(with: event)
             return nil
@@ -598,8 +581,11 @@ final class LauncherController {
     }
 
     private func screenUnderMouse() -> NSScreen? {
-        let mouse = NSEvent.mouseLocation
-        return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
+        let screens = NSScreen.screens
+        guard let index = LauncherPlacement.screenIndex(forPoint: NSEvent.mouseLocation, in: screens.map(\.frame)) else {
+            return nil
+        }
+        return screens[index]
     }
 
     /// Frontmost non-Jfred window. CGWindow bounds are top-left global; Cocoa is bottom-left.
@@ -611,11 +597,19 @@ final class LauncherController {
         let ownPID = Int(ProcessInfo.processInfo.processIdentifier)
         let front = NSWorkspace.shared.frontmostApplication
         let frontPID: Int? = {
-            guard let front, front.bundleIdentifier != Bundle.main.bundleIdentifier else { return nil }
-            return Int(front.processIdentifier)
+            if let front, front.bundleIdentifier != Bundle.main.bundleIdentifier {
+                return Int(front.processIdentifier)
+            }
+            if let previous = model.previousApp {
+                return Int(previous.processIdentifier)
+            }
+            return nil
         }()
+        let screens = NSScreen.screens
+        let frames = screens.map(\.frame)
         var fallback: NSScreen?
         for window in windows {
+            if cgInt(window[kCGWindowIsOnscreen as String]) == 0 { continue }
             let layer = cgInt(window[kCGWindowLayer as String]) ?? 0
             if layer != 0 { continue }
             let pid = cgInt(window[kCGWindowOwnerPID as String]) ?? -1
@@ -623,7 +617,8 @@ final class LauncherController {
             let alpha = cgDouble(window[kCGWindowAlpha as String]) ?? 1
             if alpha < 0.01 { continue }
             guard let cocoa = cocoaFrame(fromCGWindow: window), cocoa.width >= 40, cocoa.height >= 40 else { continue }
-            guard let screen = NSScreen.screens.first(where: { $0.frame.contains(CGPoint(x: cocoa.midX, y: cocoa.midY)) }) else { continue }
+            guard let index = LauncherPlacement.screenIndex(containing: cocoa, in: frames) else { continue }
+            let screen = screens[index]
             if let frontPID, pid == frontPID { return screen }
             if fallback == nil { fallback = screen }
         }
@@ -668,6 +663,18 @@ final class LauncherController {
         return false
     }
 
+    /// Query field and preview text keep their own drag, which selects text.
+    private func hitIsTextControl(_ event: NSEvent) -> Bool {
+        guard let content = panel?.contentView else { return false }
+        let point = content.convert(event.locationInWindow, from: nil)
+        var view = content.hitTest(point)
+        while let current = view {
+            if current is NSTextView || current is NSTextField { return true }
+            view = current.superview
+        }
+        return false
+    }
+
     private func showsActions(_ flags: NSEvent.ModifierFlags) -> Bool {
         if model.preferences.uaShowRightArrow { return true }
         if flags.contains(.function), model.preferences.uaShowFunction { return true }
@@ -698,7 +705,8 @@ struct LauncherRoot: View {
 
     var body: some View {
         let theme = LauncherTheme.by(id: model.preferences.themeID, custom: model.preferences.customThemes, colorScheme: colorScheme)
-        let searching = !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let queryEmpty = model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let showList = model.isClipboardViewerVisible || !queryEmpty
         VStack(alignment: .leading, spacing: 0) {
             if let presentation = model.activeWorkflowView {
                 WorkflowPresentationView(model: model, presentation: presentation)
@@ -709,6 +717,9 @@ struct LauncherRoot: View {
                 token: model.focusToken,
                 font: theme.queryNSFont,
                 color: NSColor(theme.query),
+                placeholder: model.clipboardViewerActive ? "Search Clipboard History..." : "",
+                placeholderColor: NSColor(theme.subtitle.opacity(0.65)),
+                selectAllOnFocus: model.selectAllOnFocus,
                 onChange: { model.query = $0 }
             )
             .padding(.horizontal, 10)
@@ -722,7 +733,7 @@ struct LauncherRoot: View {
             .background { LauncherFieldBackground(color: theme.searchBackground, radius: theme.fieldRadius) }
             .padding(.horizontal, theme.paddingH)
             .padding(.top, theme.paddingV)
-            .padding(.bottom, searching ? 6 : theme.paddingV)
+            .padding(.bottom, showList ? 6 : theme.paddingV)
             if !model.fileBuffer.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -742,7 +753,7 @@ struct LauncherRoot: View {
                 actionList(theme)
                     .padding(.horizontal, theme.paddingH)
                     .padding(.bottom, theme.paddingV)
-            } else if !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            } else if showList {
                 if showsClipboardPreview {
                     clipboardHistoryBody(theme)
                 } else {
@@ -759,13 +770,16 @@ struct LauncherRoot: View {
             model.closeActions()
             model.scheduleSearch()
         }
+        .onChange(of: model.clipboardViewerActive) { _, _ in
+            model.launcher?.layout(animated: false)
+        }
         .onChange(of: model.activeWorkflowView != nil) { _, _ in
             model.launcher?.layout(animated: false)
         }
     }
 
     private var showsClipboardPreview: Bool {
-        ClipboardPreview.isViewerQuery(model.query, keyword: model.preferences.clipboardViewerKeyword)
+        model.isClipboardViewerVisible
     }
 
     private func clipboardHistoryBody(_ theme: LauncherTheme) -> some View {
@@ -989,6 +1003,9 @@ struct QueryField: NSViewRepresentable {
     var token: Int
     var font: NSFont
     var color: NSColor
+    var placeholder: String = ""
+    var placeholderColor: NSColor = .placeholderTextColor
+    var selectAllOnFocus: Bool = false
     var onChange: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onChange: onChange) }
@@ -1031,10 +1048,39 @@ struct QueryField: NSViewRepresentable {
         }
         field.font = font
         field.textColor = color
+        if context.coordinator.lastPlaceholder != placeholder
+            || context.coordinator.lastPlaceholderColor != placeholderColor
+            || context.coordinator.lastFont != font {
+            context.coordinator.lastPlaceholder = placeholder
+            context.coordinator.lastPlaceholderColor = placeholderColor
+            context.coordinator.lastFont = font
+            if placeholder.isEmpty {
+                field.placeholderAttributedString = nil
+                field.placeholderString = ""
+            } else {
+                field.placeholderAttributedString = NSAttributedString(
+                    string: placeholder,
+                    attributes: [
+                        .font: font,
+                        .foregroundColor: placeholderColor,
+                    ]
+                )
+            }
+        }
         if context.coordinator.token != token {
             context.coordinator.token = token
+            let selectAll = selectAllOnFocus
             DispatchQueue.main.async {
-                field.window?.makeFirstResponder(field)
+                if field.window?.firstResponder !== field.currentEditor() {
+                    field.window?.makeFirstResponder(field)
+                }
+                guard let editor = field.currentEditor() as? NSTextView else { return }
+                let length = (editor.string as NSString).length
+                if selectAll {
+                    editor.setSelectedRange(NSRange(location: 0, length: length))
+                } else {
+                    editor.setSelectedRange(NSRange(location: length, length: 0))
+                }
             }
         }
     }
@@ -1042,6 +1088,9 @@ struct QueryField: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var onChange: (String) -> Void
         var token = -1
+        var lastPlaceholder: String?
+        var lastPlaceholderColor: NSColor?
+        var lastFont: NSFont?
         init(onChange: @escaping (String) -> Void) { self.onChange = onChange }
         func controlTextDidChange(_ notification: Notification) {
             guard let field = notification.object as? NSTextField else { return }

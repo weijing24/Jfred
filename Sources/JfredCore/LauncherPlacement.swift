@@ -33,21 +33,58 @@ public struct LauncherPlacement: Equatable, Sendable {
         CGRect(x: centerX - width / 2, y: top - height, width: width, height: height)
     }
 
-    /// The visible frame with the largest intersection. Nil when `frame` misses
-    /// every screen, such as after that display is unplugged.
-    public static func screen(containing frame: CGRect, visibleFrames: [CGRect]) -> CGRect? {
-        var best: CGRect?
+    /// Index of the frame that contains `point`, including the top and right edges.
+    ///
+    /// `NSMouseInRect` is half-open, so a cursor on a display's max edge misses
+    /// that display. When `point` lies on no frame (a fractional coordinate or a
+    /// gap between mismatched displays), this returns the nearest frame by
+    /// squared distance to the point clamped onto the rect. Nil only when
+    /// `frames` is empty.
+    public static func screenIndex(forPoint point: CGPoint, in frames: [CGRect]) -> Int? {
+        guard !frames.isEmpty else { return nil }
+        for (index, rect) in frames.enumerated() {
+            if point.x >= rect.minX, point.x <= rect.maxX, point.y >= rect.minY, point.y <= rect.maxY {
+                return index
+            }
+        }
+        var bestIndex = 0
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for (index, rect) in frames.enumerated() {
+            let clampedX = min(max(point.x, rect.minX), rect.maxX)
+            let clampedY = min(max(point.y, rect.minY), rect.maxY)
+            let dx = point.x - clampedX
+            let dy = point.y - clampedY
+            let distance = dx * dx + dy * dy
+            if distance < bestDistance {
+                bestDistance = distance
+                bestIndex = index
+            }
+        }
+        return bestIndex
+    }
+
+    /// Index of the frame with the largest positive intersection with `rect`.
+    /// Nil when `rect` misses every frame.
+    public static func screenIndex(containing rect: CGRect, in frames: [CGRect]) -> Int? {
+        var bestIndex: Int?
         var bestArea: CGFloat = 0
-        for visible in visibleFrames {
-            let hit = visible.intersection(frame)
+        for (index, frame) in frames.enumerated() {
+            let hit = frame.intersection(rect)
             guard !hit.isNull, hit.width > 0, hit.height > 0 else { continue }
             let area = hit.width * hit.height
             if area > bestArea {
                 bestArea = area
-                best = visible
+                bestIndex = index
             }
         }
-        return best
+        return bestIndex
+    }
+
+    /// The visible frame with the largest intersection. Nil when `frame` misses
+    /// every screen, such as after that display is unplugged.
+    public static func screen(containing frame: CGRect, visibleFrames: [CGRect]) -> CGRect? {
+        guard let index = screenIndex(containing: frame, in: visibleFrames) else { return nil }
+        return visibleFrames[index]
     }
 
     public static func isOnScreen(_ frame: CGRect, visibleFrames: [CGRect]) -> Bool {

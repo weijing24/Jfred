@@ -1043,6 +1043,9 @@ public struct SearchContext: Sendable {
     /// Prepared match keys. Search refreshes a copy against the records above, so
     /// a stale or missing index costs a rebuild but never changes results.
     public var index: SearchIndex?
+    /// Alfred-style Clipboard History Viewer. The raw query is a filter over
+    /// clips, not a launcher search, so paths and keywords stay inside history.
+    public var clipboardViewerMode: Bool = false
 
     public init(
         preferences: Preferences = Preferences(),
@@ -1063,7 +1066,8 @@ public struct SearchContext: Sendable {
         browserHistory: [BookmarkRecord] = [],
         now: Date = Date(),
         forcedResults: [SearchResult]? = nil,
-        index: SearchIndex? = nil
+        index: SearchIndex? = nil,
+        clipboardViewerMode: Bool = false
     ) {
         self.preferences = preferences
         self.workflows = workflows
@@ -1084,6 +1088,7 @@ public struct SearchContext: Sendable {
         self.now = now
         self.forcedResults = forcedResults
         self.index = index
+        self.clipboardViewerMode = clipboardViewerMode
     }
 }
 
