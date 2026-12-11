@@ -158,13 +158,16 @@ final class LauncherDragSourceView: NSView, NSDraggingSource {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
         addTrackingArea(area)
         tracking = area
     }
 
     override func mouseEntered(with event: NSEvent) { onHover(true) }
     override func mouseExited(with event: NSEvent) { onHover(false) }
+    /// A row can appear under a still pointer; hover selection then waits for
+    /// the pointer to move inside it.
+    override func mouseMoved(with event: NSEvent) { onHover(true) }
 
     override func mouseDown(with event: NSEvent) {
         downLocation = event.locationInWindow

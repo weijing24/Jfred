@@ -136,6 +136,34 @@ struct AppLayerRegressionTests {
         #expect(FileManager.default.fileExists(atPath: kept.path))
     }
 
+    @Test func hoverWaitsForPointerMovementAfterResultsChange() {
+        let model = AppModel()
+        model.persistsEdits = false
+        var pointer = CGPoint(x: 400, y: 300)
+        model.pointerLocation = { pointer }
+        let rows = ["a", "b", "c"].map {
+            SearchResult(id: $0, title: $0, subtitle: "", icon: "", kind: "app", payload: $0, category: "apps", score: 1)
+        }
+
+        // Rows rendered under a still pointer must not move the selection.
+        model.searchInstall(rows, resetSelection: true)
+        model.hoverIndex(2)
+        #expect(model.selection == 0)
+
+        pointer.y -= 4
+        model.hoverIndex(2)
+        #expect(model.selection == 2)
+
+        // Keyboard moves anchor the pointer again.
+        model.move(-1)
+        #expect(model.selection == 1)
+        model.hoverIndex(2)
+        #expect(model.selection == 1)
+        pointer.y -= 4
+        model.hoverIndex(2)
+        #expect(model.selection == 2)
+    }
+
     @Test func clipboardViewerKeepsItsFilterAndIgnoresQueryHistory() {
         let model = AppModel()
         model.persistsEdits = false

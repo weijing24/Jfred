@@ -513,6 +513,7 @@ final class AppModel {
             return
         }
         guard !results.isEmpty else { return }
+        anchorHover()
         selection = min(max(0, selection + delta), results.count - 1)
     }
 
@@ -525,6 +526,25 @@ final class AppModel {
     func selectIndex(_ index: Int) {
         guard results.indices.contains(index) else { return }
         selection = index
+    }
+
+    /// Screen location of the pointer when the rows or the selection last
+    /// changed without the mouse. A row that appears or scrolls under a still
+    /// pointer gets `mouseEntered`; that must not steal the selection.
+    private var hoverAnchor: NSPoint?
+    var pointerLocation: () -> NSPoint = { NSEvent.mouseLocation }
+
+    private func anchorHover() {
+        hoverAnchor = pointerLocation()
+    }
+
+    /// Selects a row the pointer is over, but only after the pointer has moved
+    /// since the last keyboard or result change.
+    func hoverIndex(_ index: Int) {
+        if let anchor = hoverAnchor, anchor == pointerLocation() { return }
+        hoverAnchor = nil
+        guard selection != index else { return }
+        selectIndex(index)
     }
 
     func commitIndex(_ index: Int) {
@@ -998,6 +1018,7 @@ final class AppModel {
     private func publishResults(_ rows: [SearchResult]) {
         let queryChanged = searchCoordinator.renderedQuery != query
         searchCoordinator.renderedQuery = query
+        anchorHover()
         results = rows
         if queryChanged || !rows.indices.contains(selection) {
             selection = 0
@@ -2144,6 +2165,7 @@ final class AppModel {
         if previousApp?.bundleIdentifier == Bundle.main.bundleIdentifier { previousApp = nil }
         transientItem = item
         query = ""
+        anchorHover()
         results = [item]
         selection = 0
         launcherVisible = true
@@ -2754,6 +2776,7 @@ extension AppModel: SearchHost {
         makeSearchContext(files: files, definition: definition, spellSuggestions: spellSuggestions, forced: nil)
     }
     func searchInstall(_ rows: [SearchResult], resetSelection: Bool) {
+        anchorHover()
         results = rows
         if resetSelection || !rows.indices.contains(selection) {
             selection = 0

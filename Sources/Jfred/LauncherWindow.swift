@@ -915,7 +915,7 @@ struct LauncherRoot: View {
                     }
                 },
                 onHover: { hovering in
-                    if hovering { self.model.selectIndex(index) }
+                    if hovering { self.model.hoverIndex(index) }
                 },
                 onSessionChange: { active in
                     self.model.launcherDragActive = active
