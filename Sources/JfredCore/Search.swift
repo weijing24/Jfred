@@ -33,9 +33,8 @@ public enum Search {
         }
         let prefs = context.preferences
         func keywordQuery(_ keyword: String, enabled: Bool) -> String? {
-            let key = keyword.trimmingCharacters(in: .whitespaces)
-            guard enabled, !key.isEmpty else { return nil }
-            return argument(of: key, in: trimmed)
+            guard enabled else { return nil }
+            return fileKeywordArgument(keyword, in: raw)
         }
         if let openQuery = keywordQuery(prefs.fileOpenKeyword, enabled: prefs.fileOpenEnabled)
             ?? keywordQuery(prefs.fileFindKeyword, enabled: prefs.fileFindEnabled) {
@@ -349,8 +348,8 @@ public enum Search {
             (preferences.fileOpenKeyword, preferences.fileOpenEnabled),
             (preferences.fileFindKeyword, preferences.fileFindEnabled),
         ]
-        for (keyword, enabled) in keywords where enabled && !keyword.isEmpty {
-            if argument(of: keyword, in: trimmed) != nil { return true }
+        for (keyword, enabled) in keywords where enabled {
+            if fileKeywordArgument(keyword, in: raw) != nil { return true }
         }
         if preferences.searchAllFileTypes && trimmed.count >= 3 { return true }
         let extras = preferences.extraFolders || preferences.extraDocuments || preferences.extraText || preferences.extraImages || preferences.extraArchives || preferences.extraScripts
@@ -379,14 +378,22 @@ public enum Search {
             (preferences.fileInsideKeyword, preferences.fileInsideEnabled, .content),
             (preferences.fileTagsKeyword, preferences.fileTagsEnabled, .tags),
         ]
-        for (keyword, enabled, kind) in keywords {
-            let key = keyword.trimmingCharacters(in: .whitespaces)
-            guard enabled, !key.isEmpty else { continue }
-            if let text = argument(of: key, in: trimmed) {
+        for (keyword, enabled, kind) in keywords where enabled {
+            if let text = fileKeywordArgument(keyword, in: raw) {
                 return FileQuery(kind: kind, text: text.trimmingCharacters(in: .whitespacesAndNewlines))
             }
         }
         return nil
+    }
+
+    /// The text after a file keyword. Like Alfred, the keyword takes over the
+    /// results only once a space follows it: a bare `find` still ranks apps
+    /// such as Finder, while `find ` starts a file search.
+    static func fileKeywordArgument(_ keyword: String, in raw: String) -> String? {
+        let key = keyword.trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty, let text = argument(of: key, in: raw) else { return nil }
+        if text.isEmpty, raw.last?.isWhitespace != true { return nil }
+        return text
     }
 
     public static func wantsDefinition(raw: String) -> String? {

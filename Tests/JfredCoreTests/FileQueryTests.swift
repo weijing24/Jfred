@@ -102,7 +102,10 @@ struct FileSearchQueryTests {
         #expect(Search.fileQuery(raw: "find report", preferences: prefs) == FileQuery(kind: .name, text: "report"))
         #expect(Search.fileQuery(raw: "in rabbit from hat", preferences: prefs) == FileQuery(kind: .content, text: "rabbit from hat"))
         #expect(Search.fileQuery(raw: "tags magic tricks", preferences: prefs) == FileQuery(kind: .tags, text: "magic tricks"))
-        #expect(Search.fileQuery(raw: "open", preferences: prefs) == FileQuery(kind: .name, text: ""))
+        #expect(Search.fileQuery(raw: "open ", preferences: prefs) == FileQuery(kind: .name, text: ""))
+        #expect(Search.fileQuery(raw: "open", preferences: prefs) == nil)
+        #expect(Search.fileQuery(raw: "find", preferences: prefs) == nil)
+        #expect(Search.fileQuery(raw: "in", preferences: prefs) == nil)
         #expect(Search.fileQuery(raw: " ", preferences: prefs) == FileQuery(kind: .name, text: ""))
         #expect(Search.fileQuery(raw: "cal", preferences: prefs) == nil)
         #expect(Search.fileQuery(raw: "opener", preferences: prefs) == nil)
@@ -230,9 +233,22 @@ struct ContentAndTagResultTests {
     let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     @Test func emptyKeywordShowsAHint() {
-        let rows = Search.results(for: "in", context: SearchContext(now: now))
+        let rows = Search.results(for: "in ", context: SearchContext(now: now))
         #expect(rows.map(\.id) == ["file:hint"])
         #expect(Search.results(for: "tags ", context: SearchContext(now: now)).map(\.id) == ["file:hint"])
+        #expect(Search.results(for: "find ", context: SearchContext(now: now)).map(\.id) == ["file:hint"])
+    }
+
+    @Test func bareFileKeywordStillRanksApps() {
+        var context = SearchContext(now: now)
+        context.apps = [
+            AppRecord(id: "finder", name: "Finder", path: "/System/Library/CoreServices/Finder.app"),
+            AppRecord(id: "openvpn", name: "Open VPN", path: "/Applications/Open VPN.app"),
+        ]
+        #expect(Search.results(for: "find", context: context).first?.title == "Finder")
+        #expect(Search.results(for: "open", context: context).first?.title == "Open VPN")
+        #expect(!Search.wantsFiles(raw: "find", preferences: context.preferences))
+        #expect(Search.wantsFiles(raw: "find ", preferences: context.preferences))
     }
 
     @Test func contentRowsComeFromSpotlightRecentFirst() {
