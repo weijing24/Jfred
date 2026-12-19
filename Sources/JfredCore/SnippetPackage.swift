@@ -51,6 +51,8 @@ public enum SnippetPackage: Sendable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
         process.arguments = ["-x", "-k", url.path, staging.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
         do { try process.run() } catch { throw SnippetPackageError.extractFailed }
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw SnippetPackageError.extractFailed }
@@ -130,6 +132,8 @@ public enum SnippetPackage: Sendable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
         process.arguments = ["-c", "-k", "--norsrc", staging.path, destination.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
         do { try process.run() } catch { throw SnippetPackageError.archiveFailed }
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {

@@ -184,15 +184,83 @@ enum ClipboardBoard {
             let plain = ClipboardText.sanitized(string.string).trimmingCharacters(in: .whitespacesAndNewlines)
             if !plain.isEmpty { return plain }
         }
-        if let html, let string = attributedHTML(html) {
-            let plain = ClipboardText.sanitized(string.string).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !plain.isEmpty { return plain }
+        if let html, let plain = htmlPlainText(html) {
+            return plain
         }
         return nil
     }
 
-    private static func attributedHTML(_ data: Data) -> NSAttributedString? {
-        try? NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.html], documentAttributes: nil)
+    /// Pure-Swift HTML-to-plain-text extraction. Avoids `NSAttributedString(.html)`,
+    /// which spins WebKit on the main run loop and can fetch remote subresources.
+    nonisolated static func htmlPlainText(_ data: Data) -> String? {
+        guard !data.isEmpty else { return nil }
+        let raw = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+        guard !raw.isEmpty else { return nil }
+        var text = replacingRegex(in: raw, pattern: #"<!--[\s\S]*?-->"#, with: "")
+        text = replacingRegex(in: text, pattern: #"<(script|style|head|noscript)\b[^>]*>[\s\S]*?</\1>"#, with: "")
+        text = replacingRegex(in: text, pattern: #"[\r\n\t ]+"#, with: " ")
+        text = replacingRegex(in: text, pattern: #"<br\s*/?>"#, with: "\n")
+        text = replacingRegex(in: text, pattern: #"</(p|div|li|tr|h[1-6]|blockquote|pre|section|article)\b[^>]*>"#, with: "\n")
+        text = replacingRegex(in: text, pattern: #"<[^>]+>"#, with: "")
+        text = decodeHTMLEntities(text)
+        text = text
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .joined(separator: "\n")
+        text = replacingRegex(in: text, pattern: #"\n{3,}"#, with: "\n\n")
+        let cleaned = ClipboardText.sanitized(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
+    nonisolated private static func replacingRegex(in text: String, pattern: String, with template: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return text }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
+    }
+
+    nonisolated private static func decodeHTMLEntities(_ text: String) -> String {
+        guard text.contains("&") else { return text }
+        var result = ""
+        result.reserveCapacity(text.count)
+        var index = text.startIndex
+        while index < text.endIndex {
+            if text[index] == "&", let semi = text[index...].firstIndex(of: ";") {
+                let body = text[text.index(after: index)..<semi]
+                if let decoded = decodeHTMLEntity(body) {
+                    result.append(decoded)
+                    index = text.index(after: semi)
+                    continue
+                }
+            }
+            result.append(text[index])
+            index = text.index(after: index)
+        }
+        return result
+    }
+
+    nonisolated private static func decodeHTMLEntity(_ body: Substring) -> String? {
+        switch body {
+        case "nbsp": return " "
+        case "amp": return "&"
+        case "lt": return "<"
+        case "gt": return ">"
+        case "quot": return "\""
+        case "apos": return "'"
+        default: break
+        }
+        guard body.hasPrefix("#") else { return nil }
+        let rest = body.dropFirst()
+        let codePoint: UInt32?
+        if rest.hasPrefix("x") || rest.hasPrefix("X") {
+            let hex = rest.dropFirst()
+            guard (1...6).contains(hex.count) else { return nil }
+            codePoint = UInt32(hex, radix: 16)
+        } else {
+            guard (1...7).contains(rest.count) else { return nil }
+            codePoint = UInt32(rest, radix: 10)
+        }
+        guard let codePoint, let scalar = UnicodeScalar(codePoint) else { return nil }
+        return String(scalar)
     }
 }
 
@@ -280,6 +348,28 @@ enum TemporaryClipboard {
         let item = NSPasteboardItem()
         item.setString(text, forType: .string)
         if restoring { item.setData(Data(), forType: ClipboardBoard.origin) }
+        board.writeObjects([item])
+        guard let saved else {
+            pending = nil
+            return nil
+        }
+        let restore = ClipboardRestore(saved: saved, changeCount: board.changeCount)
+        pending = restore
+        return restore
+    }
+
+    /// Replace the pasteboard with RTF plus a plain-text fallback. Saves and
+    /// marks the pasteboard when `restoring` is true, matching `write(_:restoring:)`.
+    static func writeRich(rtf: Data, plainText: String, restoring: Bool) -> ClipboardRestore? {
+        let board = NSPasteboard.general
+        let saved: ClipboardSnapshot? = restoring
+            ? ClipboardRestore.contentsToSave(currentChangeCount: board.changeCount, pending: pending) { snapshot(board) }
+            : nil
+        board.clearContents()
+        let item = NSPasteboardItem()
+        item.setString(plainText, forType: .string)
+        if !rtf.isEmpty { item.setData(rtf, forType: .rtf) }
+        item.setData(Data(), forType: ClipboardBoard.origin)
         board.writeObjects([item])
         guard let saved else {
             pending = nil

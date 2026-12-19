@@ -195,6 +195,43 @@ struct ClipboardCoordinatorTests {
         let rich = coordinator.pastePlan(template: "{clipboard:0}", rtf: rtf, clipboard: nil)
         #expect(rich == .rich(plain: "first", rtf: rtf, cursorOffset: 0))
     }
+
+    @Test func pollSkipsPasteboardCaptureWhenDisabledOrChangeCountUnchanged() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let sampler = SampleBoard()
+        let coordinator = makeCoordinator(sampler: sampler, now: now)
+        coordinator.clipChange = 5
+        sampler.next = sample(5, text: "same")
+
+        var preferences = Preferences()
+        preferences.clipboardEnabled = false
+        sampler.next = sample(6, text: "ignored-while-disabled")
+        coordinator.poll(preferences: preferences)
+        #expect(sampler.sampleCalls == 0)
+        #expect(coordinator.clips.isEmpty)
+
+        preferences.clipboardEnabled = true
+        sampler.next = sample(5, text: "unchanged")
+        coordinator.poll(preferences: preferences)
+        #expect(sampler.sampleCalls == 0)
+
+        sampler.next = sample(6, text: "changed")
+        coordinator.poll(preferences: preferences)
+        #expect(sampler.sampleCalls == 1)
+        #expect(coordinator.clips.map(\.text) == ["changed"])
+    }
+
+    @Test func htmlPlainTextExtractsTextAndEntitiesWithoutWebKit() {
+        let html = """
+        <html><head><style>body { color: red; }</style></head>
+        <body><!-- secret --><script>alert(1)</script>
+        <p>Hello&nbsp;&amp;&nbsp;&lt;World&gt;&#39;s</p>
+        <div>Line&#x20;2<br/>Emoji &#x1F600;</div>
+        </body></html>
+        """
+        let plain = ClipboardBoard.htmlPlainText(Data(html.utf8))
+        #expect(plain == "Hello & <World>'s\nLine 2\nEmoji 😀")
+    }
 }
 
 @MainActor
@@ -234,7 +271,12 @@ private func sample(
 @MainActor
 private final class SampleBoard: ClipboardSampling {
     var next = ClipboardSample(changeCount: 0)
-    func sample() -> ClipboardSample { next }
+    var sampleCalls = 0
+    var currentChangeCount: Int { next.changeCount }
+    func sample() -> ClipboardSample {
+        sampleCalls += 1
+        return next
+    }
 }
 
 @MainActor

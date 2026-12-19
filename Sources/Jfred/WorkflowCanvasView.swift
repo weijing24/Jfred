@@ -23,6 +23,7 @@ struct WorkflowCanvasView: View {
     @State private var hoveredNodeID: UUID?
     @State private var hoveredPortObjectID: UUID?
     @State private var dragBase: [WorkflowObject]?
+    @State private var dragPreviewObjects: [WorkflowObject]?
     @State private var dragConnections: [WorkflowConnection] = []
     @State private var dragIDs: Set<UUID> = []
     @State private var editingConnection: UUID?
@@ -32,6 +33,14 @@ struct WorkflowCanvasView: View {
 
     private var workflow: Workflow? {
         model.workflows.first { $0.id == workflowID }
+    }
+
+    private var activeObjects: [WorkflowObject] {
+        dragPreviewObjects ?? workflow?.objects ?? []
+    }
+
+    private func activeObject(id: UUID) -> WorkflowObject? {
+        activeObjects.first { $0.id == id }
     }
 
     var body: some View {
@@ -45,6 +54,9 @@ struct WorkflowCanvasView: View {
         .onChange(of: workflowID) { _, _ in
             viewport = CanvasViewport()
             monitor.viewport = viewport
+            dragBase = nil
+            dragPreviewObjects = nil
+            dragIDs = []
             linkDrag = nil
             linkStatus = ""
             marquee = nil
@@ -66,15 +78,15 @@ struct WorkflowCanvasView: View {
             ForEach(workflow?.connections ?? []) { connection in
                 connectionLayer(connection)
             }
-            if let linkDrag, let source = workflow?.object(id: linkDrag.source) {
+            if let linkDrag, let source = activeObject(id: linkDrag.source) {
                 curve(from: outputCenter(source, sourceOutputUID: linkDrag.sourceOutputUID), to: linkDrag.point)
                     .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [6, 4]))
                     .allowsHitTesting(false)
             }
-            ForEach(workflow?.objects ?? []) { object in
+            ForEach(activeObjects) { object in
                 nodeView(object)
             }
-            ForEach(workflow?.objects ?? []) { object in
+            ForEach(activeObjects) { object in
                 inputPort(object)
             }
             ForEach(canvasOutputPorts()) { port in
@@ -218,13 +230,7 @@ struct WorkflowCanvasView: View {
                         .padding(.horizontal, 6 * scale)
                         .padding(.top, 4 * scale)
                 }
-                if let icon = objectIconImage(object, workflow: workflow) {
-                    Image(nsImage: icon)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: imageSide, height: imageSide)
-                        .clipShape(RoundedRectangle(cornerRadius: 6 * scale))
-                } else {
+                WorkflowArtworkIcon(path: objectArtworkPath(object, workflow: workflow), side: imageSide, cornerRadius: 6 * scale) {
                     nodeSymbol(object.kind, size: symbolSize, ink: ink, scale: scale)
                 }
                 Text(object.kind.title)
@@ -284,7 +290,7 @@ struct WorkflowCanvasView: View {
     }
 
     private func outputPort(_ port: CanvasOutputPort) -> some View {
-        guard let object = workflow?.object(id: port.objectID) else { return AnyView(EmptyView()) }
+        guard let object = activeObject(id: port.objectID) else { return AnyView(EmptyView()) }
         let center = outputCenter(object, sourceOutputUID: port.sourceOutputUID)
         let revealed = hoveredNodeID == object.id || hoveredPortObjectID == object.id || linkDrag?.source == object.id
         let hot = linkDrag?.source == object.id && linkDrag?.sourceOutputUID == port.sourceOutputUID
@@ -497,12 +503,14 @@ struct WorkflowCanvasView: View {
                     moved[index].position.x = max(0, moved[index].position.x)
                     moved[index].position.y = max(0, moved[index].position.y)
                 }
-                model.applyWorkflowGraph(objects: moved, connections: dragConnections)
+                dragPreviewObjects = moved
             }
             .onEnded { _ in
-                if let base = dragBase {
+                if let base = dragBase, let moved = dragPreviewObjects {
+                    model.applyWorkflowGraph(objects: moved, connections: dragConnections)
                     model.noteGraphUndo(previousObjects: base, previousConnections: dragConnections, actionName: "Move")
                 }
+                dragPreviewObjects = nil
                 dragBase = nil
                 dragIDs = []
             }
@@ -594,7 +602,7 @@ struct WorkflowCanvasView: View {
 
     private func handleKey(_ event: NSEvent) -> Bool {
         guard let window = monitor.view?.window, event.window == window else { return false }
-        if CanvasMonitorBox.isTextInput(window) { return false }
+        if CanvasMonitorBox.isTextInput(window) || !monitor.isPointerInsideCanvas { return false }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
         if flags.contains(.command) {
@@ -725,14 +733,13 @@ struct WorkflowCanvasView: View {
     }
 
     private func connectionEnds(_ connection: WorkflowConnection) -> (start: CGPoint, end: CGPoint)? {
-        guard let source = workflow?.object(id: connection.source),
-              let destination = workflow?.object(id: connection.destination) else { return nil }
+        guard let source = activeObject(id: connection.source),
+              let destination = activeObject(id: connection.destination) else { return nil }
         return (outputCenter(source, sourceOutputUID: connection.sourceOutputUID), inputCenter(destination))
     }
 
     private func canvasOutputPorts() -> [CanvasOutputPort] {
-        guard let workflow else { return [] }
-        return workflow.objects.flatMap { object in
+        activeObjects.flatMap { object in
             WorkflowConditionalPorts.outputs(for: object).map { port in
                 CanvasOutputPort(objectID: object.id, sourceOutputUID: port.uid, label: port.label)
             }
@@ -916,7 +923,7 @@ final class CanvasMonitorBox {
             middleLast = nil
             return event
         case .keyDown:
-            if event.keyCode == 49, !Self.isTextInput(window) {
+            if event.keyCode == 49, !Self.isTextInput(window), isPointerInsideCanvas {
                 onSpace?(true)
                 return nil
             }
@@ -928,6 +935,12 @@ final class CanvasMonitorBox {
         default:
             return event
         }
+    }
+
+    var isPointerInsideCanvas: Bool {
+        guard let view, let window = view.window else { return false }
+        let local = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        return view.bounds.contains(local)
     }
 
     static func isTextInput(_ window: NSWindow?) -> Bool {

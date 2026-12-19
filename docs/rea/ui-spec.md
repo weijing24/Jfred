@@ -110,5 +110,5 @@ This table is Alfred Preferences. Jfred's `FeatureID` has 14 cases and omits Con
 - Powerpack 与 Remote 已从产品中移除，不再提供说明页、本地 HTTP 服务或 QR 配对；Alfred 的私有 iOS 配对协议本来就不做。
 - Help 只保留本机排障与诊断，不再逐字复刻 Alfred 营销页。
 - Appearance 的实时主题预览、Help 的诊断内容只做了结构级对齐。
-- Workflows 已按 Alfred 对象图实现导入、画布、条件分支和调试器；端口拖拽画线与私有 Automation Task 仍未实现。
+- Workflows 已按 Alfred 对象图实现导入、画布、悬停端口拖拽连线、条件分支和调试器；私有 Automation Task 执行仍未实现。
 - Alfred 的部分图标为手绘位图，Jfred 使用 SF Symbols + 同色块，形状不同。

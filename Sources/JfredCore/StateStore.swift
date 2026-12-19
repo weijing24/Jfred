@@ -299,20 +299,32 @@ public final class StateWriter: @unchecked Sendable {
         public var main: DiskState?
         public var clips: [ClipItem]?
         public var usage: [UsageEvent]?
+        public var knowledge: [String: String]?
+        public var selections: [String: SelectionStat]?
         /// Synced folder. Nil keeps the directory passed to `submit(_:to:)`.
         public var syncDirectory: URL?
         /// Local folder. Nil uses `syncDirectory`, then the `submit` directory.
         public var localDirectory: URL?
 
-        public init(main: DiskState? = nil, clips: [ClipItem]? = nil, usage: [UsageEvent]? = nil, syncDirectory: URL? = nil, localDirectory: URL? = nil) {
+        public init(
+            main: DiskState? = nil,
+            clips: [ClipItem]? = nil,
+            usage: [UsageEvent]? = nil,
+            knowledge: [String: String]? = nil,
+            selections: [String: SelectionStat]? = nil,
+            syncDirectory: URL? = nil,
+            localDirectory: URL? = nil
+        ) {
             self.main = main
             self.clips = clips
             self.usage = usage
+            self.knowledge = knowledge
+            self.selections = selections
             self.syncDirectory = syncDirectory
             self.localDirectory = localDirectory
         }
 
-        public var isEmpty: Bool { main == nil && clips == nil && usage == nil }
+        public var isEmpty: Bool { main == nil && clips == nil && usage == nil && knowledge == nil && selections == nil }
 
         /// True when this snapshot names a local folder, so clipboard history
         /// goes to SQLite instead of `clips.json`.
@@ -322,6 +334,8 @@ public final class StateWriter: @unchecked Sendable {
             if let main = newer.main { self.main = main }
             if let clips = newer.clips { self.clips = clips }
             if let usage = newer.usage { self.usage = usage }
+            if let knowledge = newer.knowledge { self.knowledge = knowledge }
+            if let selections = newer.selections { self.selections = selections }
             if let syncDirectory = newer.syncDirectory { self.syncDirectory = syncDirectory }
             if let localDirectory = newer.localDirectory { self.localDirectory = localDirectory }
         }
@@ -359,6 +373,8 @@ public final class StateWriter: @unchecked Sendable {
     private var unwrittenUsage: [UsageEvent]?
     /// `state.json` on disk still holds knowledge, selections, clips or usage that belong elsewhere.
     private var mainHoldsSplitData = false
+    /// Cached SQLite store for `lastLocalDirectory` so isolated writes reuse one WAL handle.
+    private var cachedStore: (path: String, store: LocalSQLiteStore)?
 
     public init() {}
 
@@ -440,6 +456,18 @@ public final class StateWriter: @unchecked Sendable {
         queue.async { self.drain() }
     }
 
+    private func sqliteStore(for localDirectory: URL) -> LocalSQLiteStore? {
+        let key = localDirectory.standardizedFileURL.path
+        let dbPath = localDirectory.appendingPathComponent(LocalSQLiteStore.fileName).path
+        if let cached = cachedStore, cached.path == key, FileManager.default.fileExists(atPath: dbPath) {
+            return cached.store
+        }
+        cachedStore = nil
+        guard let store = try? LocalSQLiteStore(directory: localDirectory) else { return nil }
+        cachedStore = (key, store)
+        return store
+    }
+
     /// Synced `state.json` keeps preferences, snippets and workflows only.
     /// Clipboard rows, knowledge and selections stay in the local database.
     private func writeIsolated(_ snapshot: Snapshot, syncDirectory: URL, localDirectory: URL) {
@@ -447,6 +475,14 @@ public final class StateWriter: @unchecked Sendable {
         lastLocalDirectory = localDirectory
         lastIsolated = true
         if let main = snapshot.main { lastMain = main }
+        if let knowledge = snapshot.knowledge, var main = lastMain {
+            main.knowledge = knowledge
+            lastMain = main
+        }
+        if let selections = snapshot.selections, var main = lastMain {
+            main.selections = selections
+            lastMain = main
+        }
         if let usage = snapshot.usage ?? unwrittenUsage {
             if writeSplit(.usage, UsageHistoryFile(usage: usage), named: StateFileName.usage, in: localDirectory) {
                 unwrittenUsage = nil
@@ -455,21 +491,14 @@ public final class StateWriter: @unchecked Sendable {
             }
         }
         let clipsToWrite = snapshot.clips ?? unwrittenClips
-        let knowledgeToWrite: [String: String]?
-        let selectionsToWrite: [String: SelectionStat]?
-        if let main = snapshot.main {
-            knowledgeToWrite = main.knowledge
-            selectionsToWrite = main.selections
-        } else {
-            knowledgeToWrite = unwrittenKnowledge
-            selectionsToWrite = unwrittenSelections
-        }
+        let knowledgeToWrite = snapshot.knowledge ?? snapshot.main?.knowledge ?? unwrittenKnowledge
+        let selectionsToWrite = snapshot.selections ?? snapshot.main?.selections ?? unwrittenSelections
 
         var clipsOK = clipsToWrite == nil
         var knowledgeOK = knowledgeToWrite == nil
         var selectionsOK = selectionsToWrite == nil
         let opened: Bool
-        if let store = try? LocalSQLiteStore(directory: localDirectory) {
+        if let store = sqliteStore(for: localDirectory) {
             opened = true
             if let clipsToWrite {
                 if store.replaceClips(clipsToWrite) {
@@ -505,7 +534,8 @@ public final class StateWriter: @unchecked Sendable {
         // Knowledge and selections leave state.json only after every local SQLite
         // write in this attempt succeeds. A failed open or replace keeps them.
         let persisted = opened && clipsOK && knowledgeOK && selectionsOK
-        guard snapshot.main != nil || mainHoldsSplitData, var main = lastMain else { return }
+        let needsFallbackMain = !persisted && (knowledgeToWrite != nil || selectionsToWrite != nil)
+        guard snapshot.main != nil || mainHoldsSplitData || needsFallbackMain, var main = lastMain else { return }
         main.clips = []
         main.usage = []
         if persisted {
@@ -574,9 +604,11 @@ public final class StateWriter: @unchecked Sendable {
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
         }
         let written = (try? data.write(to: destination, options: .atomic)) != nil
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
-        canReplaceStateBackup = true
-        canOverwriteStateFile = true
+        if written {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+            canReplaceStateBackup = true
+            canOverwriteStateFile = true
+        }
         return written
     }
 

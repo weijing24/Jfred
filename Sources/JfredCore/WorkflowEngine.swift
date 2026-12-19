@@ -268,16 +268,28 @@ public enum ScriptFilterCacheLookup: Sendable, Equatable {
 }
 
 public struct ScriptFilterCacheStore: Sendable {
+    public static let maxEntries = 64
     private var entries: [String: ScriptFilterCacheEntry] = [:]
 
     public init() {}
 
     public mutating func store(key: String, result: WorkflowScriptFilterResult, at date: Date = Date()) {
+        prune(now: date)
         guard let cache = result.cache, cache.seconds > 0 else {
             entries[key] = nil
             return
         }
         entries[key] = ScriptFilterCacheEntry(result: result, storedAt: date, seconds: cache.seconds, looseReload: cache.looseReload)
+        if entries.count > Self.maxEntries {
+            let kept = entries.sorted { $0.value.storedAt > $1.value.storedAt }.prefix(Self.maxEntries)
+            entries = Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
+        }
+    }
+
+    public mutating func prune(now: Date = Date()) {
+        entries = entries.filter { _, entry in
+            entry.isFresh(at: now) || entry.looseReload
+        }
     }
 
     public func lookup(key: String, now: Date = Date()) -> ScriptFilterCacheLookup {
@@ -884,6 +896,7 @@ public struct WorkflowEngine: Sendable {
     public func scriptFilterResult(_ input: WorkflowObject, invocation: WorkflowInvocation) async -> WorkflowScriptFilterResult? {
         let request = scriptRequest(for: input, arguments: [invocation.argument], variables: invocation.variables, keyword: invocation.keyword)
         let output = await runner.run(request)
+        if output.wasCancelled { return nil }
         // Some legacy workflows exit non-zero after printing a valid result
         // document (for example Alfred-Workflow's version check). Prefer the
         // stdout document when it contains items.
@@ -1605,9 +1618,11 @@ public struct WorkflowEngine: Sendable {
     }
 
     private func gridItems(fromPaths text: String, query: String, variables: [String: String]) -> [WorkflowGridViewItem] {
+        let maxItems = 2_000
         let lines = text.split(whereSeparator: \.isNewline).map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         var items: [WorkflowGridViewItem] = []
         for line in lines {
+            if items.count >= maxItems { break }
             let path = resolveWorkflowPath(line, query: query, variables: variables)
             var isDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else { continue }
@@ -1615,13 +1630,14 @@ public struct WorkflowEngine: Sendable {
                 let folder = URL(fileURLWithPath: path, isDirectory: true)
                 let children = (try? FileManager.default.contentsOfDirectory(
                     at: folder,
-                    includingPropertiesForKeys: [.isRegularFileKey],
+                    includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
                     options: [.skipsHiddenFiles]
                 )) ?? []
                 let files = children.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
                 for file in files {
-                    var childDirectory: ObjCBool = false
-                    guard FileManager.default.fileExists(atPath: file.path, isDirectory: &childDirectory), !childDirectory.boolValue else { continue }
+                    if items.count >= maxItems { break }
+                    let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
+                    guard values?.isDirectory != true else { continue }
                     items.append(gridFileItem(file.path))
                 }
             } else {

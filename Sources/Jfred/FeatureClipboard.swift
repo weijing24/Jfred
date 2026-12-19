@@ -35,7 +35,7 @@ extension FeaturesPane {
                     reset: Hotkey.clipboardDefault,
                     onSet: { model.preferences.clipboardHotkey = $0 },
                     onRecording: { focused in
-                        if focused { HotkeyCenter.shared.suspend() } else { model.applyHotkeys() }
+                        if focused { HotkeyCenter.shared.suspend() } else { model.applyHotkeys(force: true) }
                     }
                 )
             }

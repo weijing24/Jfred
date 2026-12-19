@@ -146,18 +146,21 @@ public enum BrowserData: Sendable {
             try queryHistory(
                 db,
                 sql: """
-                SELECT url,
-                       IFNULL(
-                         (SELECT ranked.title FROM urls ranked
-                          WHERE ranked.url = urls.url
-                          ORDER BY ranked.last_visit_time DESC, ranked.visit_count DESC, ranked.id DESC
-                          LIMIT 1),
-                         ''
-                       )
-                FROM urls
-                WHERE url IS NOT NULL AND url != ''
-                GROUP BY url
-                ORDER BY MAX(last_visit_time) DESC, MAX(visit_count) DESC, url ASC
+                SELECT url, title
+                FROM (
+                    SELECT url,
+                           IFNULL(title, '') AS title,
+                           MAX(last_visit_time) OVER (PARTITION BY url) AS max_time,
+                           MAX(visit_count) OVER (PARTITION BY url) AS max_count,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY url
+                               ORDER BY last_visit_time DESC, visit_count DESC, id DESC
+                           ) AS rn
+                    FROM urls
+                    WHERE url IS NOT NULL AND url != ''
+                )
+                WHERE rn = 1
+                ORDER BY max_time DESC, max_count DESC, url ASC
                 LIMIT ?
                 """,
                 source: source,
@@ -171,18 +174,21 @@ public enum BrowserData: Sendable {
             try queryHistory(
                 db,
                 sql: """
-                SELECT url,
-                       IFNULL(
-                         (SELECT ranked.title FROM moz_places ranked
-                          WHERE ranked.url = moz_places.url
-                          ORDER BY ranked.last_visit_date DESC, ranked.visit_count DESC, ranked.id DESC
-                          LIMIT 1),
-                         ''
-                       )
-                FROM moz_places
-                WHERE visit_count > 0 AND url IS NOT NULL AND url != ''
-                GROUP BY url
-                ORDER BY MAX(last_visit_date) DESC, MAX(visit_count) DESC, url ASC
+                SELECT url, title
+                FROM (
+                    SELECT url,
+                           IFNULL(title, '') AS title,
+                           MAX(last_visit_date) OVER (PARTITION BY url) AS max_time,
+                           MAX(visit_count) OVER (PARTITION BY url) AS max_count,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY url
+                               ORDER BY last_visit_date DESC, visit_count DESC, id DESC
+                           ) AS rn
+                    FROM moz_places
+                    WHERE visit_count > 0 AND url IS NOT NULL AND url != ''
+                )
+                WHERE rn = 1
+                ORDER BY max_time DESC, max_count DESC, url ASC
                 LIMIT ?
                 """,
                 source: "Firefox",

@@ -47,22 +47,24 @@ fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/jfred-codesign.XXXXXX")"
 keychain="${work}/signing.keychain-db"
-default_keychain="$(security default-keychain | tr -d '[:space:]"')"
-search_list="$(security list-keychains -d user | sed -e 's/^[[:space:]]*//' -e 's/"//g')"
+default_keychain="$(security default-keychain | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')"
+keychains=()
+while IFS= read -r line; do
+  trimmed="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')"
+  if [ -n "$trimmed" ]; then
+    keychains+=("$trimmed")
+  fi
+done < <(security list-keychains -d user)
 
 cleanup() {
   security delete-keychain "$keychain" >/dev/null 2>&1 || true
-  if [ -n "$search_list" ]; then
-    # Paths come from `security list-keychains` and do not contain spaces.
-    # shellcheck disable=SC2086
-    security list-keychains -d user -s $search_list >/dev/null 2>&1 || true
+  if [ "${#keychains[@]}" -gt 0 ]; then
+    security list-keychains -d user -s "${keychains[@]}" >/dev/null 2>&1 || true
   fi
   if [ -n "$default_keychain" ]; then
     security default-keychain -s "$default_keychain" >/dev/null 2>&1 || true
   fi
-  mkdir -p /tmp/grok
-  dest="/tmp/grok/$(basename "$work").$(date +%Y%m%d%H%M%S)"
-  mv "$work" "$dest" 2>/dev/null || true
+  rm -rf "$work"
 }
 trap cleanup EXIT
 
@@ -71,8 +73,11 @@ security set-keychain-settings -lut 21600 "$keychain"
 security unlock-keychain -p "$password" "$keychain"
 # codesign only sees identities in the user search list. Put the temporary
 # keychain there for this process, and restore the previous list on exit.
-# shellcheck disable=SC2086
-security list-keychains -d user -s "$keychain" $search_list >/dev/null
+if [ "${#keychains[@]}" -gt 0 ]; then
+  security list-keychains -d user -s "$keychain" "${keychains[@]}" >/dev/null
+else
+  security list-keychains -d user -s "$keychain" >/dev/null
+fi
 security default-keychain -s "$keychain" >/dev/null
 security import "$p12" -k "$keychain" -P "$password" -T /usr/bin/codesign >/dev/null
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null

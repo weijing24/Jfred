@@ -45,8 +45,8 @@ final class AppModel {
         set { clipboardCoordinator.updateFromBinding(newValue) }
     }
     var usage: [UsageEvent] = [] { didSet { unsavedSections.insert(.usage) } }
-    var knowledge: [String: String] = [:] { didSet { unsavedSections.insert(.main) } }
-    var selections: [String: SelectionStat] = [:] { didSet { unsavedSections.insert(.main) } }
+    var knowledge: [String: String] = [:] { didSet { if !suppressLocalDirty { unsavedLocalKnowledge = true } } }
+    var selections: [String: SelectionStat] = [:] { didSet { if !suppressLocalDirty { unsavedLocalSelections = true } } }
     /// Per-query selection counts, keyed by the folded query. Loaded from SQLite.
     var queryWeights: [String: [String: SelectionStat]] = [:]
     /// Browser history rows for the current search. Loaded off the main actor.
@@ -291,8 +291,13 @@ final class AppModel {
     /// item, so work that finishes later can tell the user has moved on.
     @ObservationIgnored private var launcherEpoch = 0
     @ObservationIgnored private var saveWork: DispatchWorkItem?
+    @ObservationIgnored private var clipboardTimer: Timer?
     /// Sections changed since the last save.
     @ObservationIgnored private var unsavedSections: StateSections = []
+    @ObservationIgnored private var unsavedLocalKnowledge = false
+    @ObservationIgnored private var unsavedLocalSelections = false
+    @ObservationIgnored private var suppressLocalDirty = false
+    @ObservationIgnored private var lastHistoryReload: Date?
     /// Tests turn this off so a preference edit does not write the user's state.
     @ObservationIgnored var persistsEdits = true
     /// Sync-folder migration. Tests replace this to observe the new folder.
@@ -362,6 +367,7 @@ final class AppModel {
     func start() {
         guard !didStart else { return }
         didStart = true
+        searchCoordinator.searchDebounceMs = 35
         load()
         if selectedWorkflow == nil { selectedWorkflow = workflows.first?.id }
         launcher = LauncherController(model: self)
@@ -380,7 +386,8 @@ final class AppModel {
             self?.reindex()
         }
         clipboardCoordinator.clipChange = NSPasteboard.general.changeCount
-        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        clipboardTimer?.invalidate()
+        clipboardTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
                 self.clipboardCoordinator.poll(preferences: self.preferences)
@@ -455,6 +462,7 @@ final class AppModel {
         focusToken += 1
         SnippetExpander.shared.setSuspended(true)
         if previousApp != nil { sinkPreferencesBehindOtherApps() }
+        reloadBrowserHistoryIfNeeded()
         scheduleSearch()
         launcher?.show()
     }
@@ -1039,10 +1047,8 @@ final class AppModel {
         let prefs = preferences
         Task.detached {
             let apps = AppIndexer.applications(preferences: prefs)
-            let history = BrowserDataIndex.history(preferences: prefs)
             await MainActor.run {
                 self.apps = apps
-                self.browserHistory = history
                 IconCache.shared.prefetch(apps.map { IconCache.Request(path: $0.path, style: .file) }, priority: .low)
                 self.warmSearchIndex()
             }
@@ -1051,6 +1057,7 @@ final class AppModel {
 
     func reloadLinks() {
         let prefs = preferences
+        lastHistoryReload = Date()
         Task.detached {
             let links = BookmarkIndex.load(preferences: prefs)
             let history = BrowserDataIndex.history(preferences: prefs)
@@ -1058,6 +1065,24 @@ final class AppModel {
                 self.links = links
                 self.browserHistory = history
                 self.warmSearchIndex()
+            }
+        }
+    }
+
+    private func reloadBrowserHistoryIfNeeded() {
+        guard preferences.browserHistoryEnabled else { return }
+        let now = Date()
+        if let last = lastHistoryReload, now.timeIntervalSince(last) < 90 { return }
+        lastHistoryReload = now
+        let prefs = preferences
+        Task.detached(priority: .utility) {
+            let history = BrowserDataIndex.history(preferences: prefs)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if self.browserHistory != history {
+                    self.browserHistory = history
+                    self.warmSearchIndex()
+                }
             }
         }
     }
@@ -1235,7 +1260,7 @@ final class AppModel {
         guard NSApp.activationPolicy() != policy else { return }
         NSApp.setActivationPolicy(policy)
         // Changing policy drops Carbon hot keys registered on the old target.
-        applyHotkeys()
+        applyHotkeys(force: true)
     }
 
     private var leavingDock = false
@@ -1248,11 +1273,11 @@ final class AppModel {
             window.close()
         }
         NSApp.setActivationPolicy(.accessory)
-        applyHotkeys()
+        applyHotkeys(force: true)
         // Changing the activation policy can drop Carbon hot keys while the
         // policy transition is still in flight; register again once it settles.
         DispatchQueue.main.async { [weak self] in
-            self?.applyHotkeys()
+            self?.applyHotkeys(force: true)
         }
         leavingDock = false
     }
@@ -1268,6 +1293,8 @@ final class AppModel {
     /// for Quit Jfred and again from `applicationWillTerminate`, which also
     /// covers log out, restart and shut down.
     func prepareForTermination() {
+        clipboardTimer?.invalidate()
+        clipboardTimer = nil
         if preferences.clipboardClearOnQuit, !clips.isEmpty {
             clips = []
         }
@@ -1401,14 +1428,22 @@ final class AppModel {
 
     private func remember(_ item: SearchResult) {
         if clipboardViewerActive || item.kind == "clipboard" { return }
-        searchCoordinator.recordCommit(item, query: query, latch: preferences.topResultLatching)
+        suppressLocalDirty = true
+        let persisted = searchCoordinator.recordCommit(item, query: query, latch: preferences.topResultLatching)
+        suppressLocalDirty = false
+        if !persisted {
+            unsavedLocalKnowledge = true
+            unsavedLocalSelections = true
+        }
         if preferences.storeTypedQuery && !query.trimmingCharacters(in: .whitespaces).isEmpty {
             preferences.recentQueries.removeAll { $0 == query }
             preferences.recentQueries.insert(query, at: 0)
             if preferences.recentQueries.count > 20 { preferences.recentQueries.removeLast(preferences.recentQueries.count - 20) }
             preferences.lastQueryDate = Date()
         }
-        scheduleSave()
+        if !persisted || !unsavedSections.isEmpty {
+            scheduleSave()
+        }
     }
 
     private func cycleHistory(_ delta: Int) {
@@ -1492,12 +1527,19 @@ final class AppModel {
     }
 
     func importAlfredLibrary() {
-        let count = JfredStore.importAllFromAlfred()
-        JfredStore.syncWorkflows(self, JfredStore.reloadWorkflows(), force: true)
-        importNote = "Imported \(count) workflows from Alfred."
-        workflowImportStatus = importNote
+        let syncFolder = preferences.syncFolder
         section = .workflows
         showPreferences()
+        Task.detached(priority: .userInitiated) {
+            let count = JfredStore.copyEnabledWorkflowsFromAlfred(syncFolder: syncFolder)
+            let loaded = JfredStore.workflows(syncFolder: syncFolder)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                JfredStore.syncWorkflows(self, loaded, force: true)
+                self.importNote = "Imported \(count) workflows from Alfred."
+                self.workflowImportStatus = self.importNote
+            }
+        }
     }
 
     func removeWorkflow(_ id: UUID) {
@@ -1763,6 +1805,7 @@ final class AppModel {
     private func appleScriptEscape(_ text: String) -> String {
         text.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\r", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
     }
 
@@ -1890,10 +1933,16 @@ final class AppModel {
         case .plain(let text, let cursorOffset):
             pasteToPrevious(text, cursorOffset: cursorOffset)
         case .rich(let plain, let rtf, let cursorOffset):
-            ClipboardBoard.writeRichText(rtf: rtf, plainText: plain)
+            let pending = TemporaryClipboard.writeRich(rtf: rtf, plainText: plain, restoring: preferences.selectionHotkeyMode == "restore")
+            let restoreDelay = clipboardRestoreDelay()
             hideLauncher(reactivate: true)
             pasteIntoPreviousApp {
-                SnippetExpander.shared.postSynthetic(KeyCode.leftArrow, count: cursorOffset)
+                Self.scheduleCursorOffset(cursorOffset)
+                if let pending {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + restoreDelay) {
+                        TemporaryClipboard.restore(pending)
+                    }
+                }
             }
         }
     }
@@ -1902,14 +1951,26 @@ final class AppModel {
     /// paste to place a snippet's `{cursor}`.
     private func pasteToPrevious(_ text: String, cursorOffset: Int = 0) {
         let pending = TemporaryClipboard.write(text, restoring: preferences.selectionHotkeyMode == "restore")
+        let restoreDelay = clipboardRestoreDelay()
         hideLauncher(reactivate: true)
         pasteIntoPreviousApp {
-            SnippetExpander.shared.postSynthetic(KeyCode.leftArrow, count: cursorOffset)
+            Self.scheduleCursorOffset(cursorOffset)
             if let pending {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + restoreDelay) {
                     TemporaryClipboard.restore(pending)
                 }
             }
+        }
+    }
+
+    private func clipboardRestoreDelay() -> TimeInterval {
+        max(0.35, Double(max(0, preferences.pasteDelayMs)) / 1000.0 + 0.25)
+    }
+
+    private static func scheduleCursorOffset(_ cursorOffset: Int) {
+        guard cursorOffset > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+            SnippetExpander.shared.postSynthetic(KeyCode.leftArrow, count: cursorOffset)
         }
     }
 
@@ -2045,8 +2106,8 @@ final class AppModel {
         try workflowCoordinator.exportPackage(workflow, to: destination)
     }
 
-    func applyHotkeys() {
-        hotkeyCoordinator.apply(preferences: preferences, workflows: workflows, statusItemHidden: knowledge["statusItem"] == "hidden")
+    func applyHotkeys(force: Bool = false) {
+        hotkeyCoordinator.apply(preferences: preferences, workflows: workflows, statusItemHidden: knowledge["statusItem"] == "hidden", force: force)
     }
 
     func applyLoginItem() {
@@ -2249,6 +2310,8 @@ final class AppModel {
         // to their own files with the first save. A newly configured sync folder
         // still needs preferences and snippets written there.
         unsavedSections = sectionsToWrite
+        unsavedLocalKnowledge = false
+        unsavedLocalSelections = false
         finishJfredStore()
         if !loaded.sectionsToWrite.isEmpty { scheduleSave() }
     }
@@ -2280,7 +2343,7 @@ final class AppModel {
 
     private func scheduleSave() {
         guard persistsEdits else { return }
-        let usageOnly = unsavedSections.isSubset(of: .usage)
+        let usageOnly = unsavedSections.isSubset(of: .usage) && !unsavedLocalKnowledge && !unsavedLocalSelections
         // A save is already coming; usage events join it without delaying it.
         if usageOnly, saveWork != nil { return }
         saveWork?.cancel()
@@ -2314,18 +2377,27 @@ final class AppModel {
     private func save() {
         saveWork = nil
         var sections = unsavedSections
+        var saveKnowledge = unsavedLocalKnowledge
+        var saveSelections = unsavedLocalSelections
         let local = localDirectory()
         let directory = supportDirectory()
         SupportPaths.storeSyncFolder(preferences.syncFolder)
         if directory != lastSaveDirectory {
             sections = .all
+            saveKnowledge = true
+            saveSelections = true
             lastSaveDirectory = directory
         }
-        guard !sections.isEmpty else { return }
+        guard !sections.isEmpty || saveKnowledge || saveSelections else { return }
         unsavedSections = []
+        unsavedLocalKnowledge = false
+        unsavedLocalSelections = false
         var snapshot = StateWriter.Snapshot()
         if sections.contains(.main) {
             snapshot.main = DiskState(preferences: preferences, workflows: workflows, snippets: snippets, clips: [], usage: [], knowledge: knowledge, selections: selections)
+        } else {
+            if saveKnowledge { snapshot.knowledge = knowledge }
+            if saveSelections { snapshot.selections = selections }
         }
         if sections.contains(.clips) { snapshot.clips = clips }
         if sections.contains(.usage) { snapshot.usage = usage }
@@ -2823,7 +2895,7 @@ extension AppModel: WorkflowHost {
         for entry in state.logs {
             let prefix = entry.isError ? "⚠︎" : "•"
             let output = entry.output.isEmpty ? "" : "  ↳ " + entry.output.replacingOccurrences(of: "\n", with: " ")
-            debugLines.append("\(prefix) \(entry.title): \(entry.detail)\(output)")
+            appendDebugLine("\(prefix) \(entry.title): \(entry.detail)\(output)")
         }
         debugLine = state.logs.last.map { "\($0.title): \($0.detail)" } ?? "Workflow finished"
         applyWorkflowEffects(state.effects)
@@ -2857,8 +2929,15 @@ extension AppModel: WorkflowEditing {
     func editLayoutLauncher(animated: Bool) { launcher?.layout(animated: animated) }
     func editActivatePreviousApp() { previousApp?.activate() }
     func editSetDebugLine(_ text: String) { debugLine = text }
-    func editAppendDebugLine(_ text: String) { debugLines.append(text) }
-    func editReplaceDebugLines(_ lines: [String]) { debugLines = lines }
+    func editAppendDebugLine(_ text: String) { appendDebugLine(text) }
+    func editReplaceDebugLines(_ lines: [String]) { debugLines = Array(lines.suffix(500)) }
+
+    private func appendDebugLine(_ line: String) {
+        debugLines.append(line)
+        if debugLines.count > 500 {
+            debugLines.removeFirst(debugLines.count - 500)
+        }
+    }
     func editRevealDebugger() { debuggerVisible = true }
     func editSelectWorkflowIfNeeded(_ id: UUID) {
         if selectedWorkflow == nil { selectedWorkflow = id }

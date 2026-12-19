@@ -52,7 +52,7 @@ extension FeaturesPane {
                         reset: Hotkey.selectionDefault,
                         onSet: { model.preferences.selectionHotkey = $0 },
                         onRecording: { focused in
-                            if focused { HotkeyCenter.shared.suspend() } else { model.applyHotkeys() }
+                            if focused { HotkeyCenter.shared.suspend() } else { model.applyHotkeys(force: true) }
                         }
                     )
                 }

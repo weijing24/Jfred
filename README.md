@@ -149,9 +149,9 @@ Jfred 1.0 是一次正式发布：把启动器里已经做稳的能力收在同�
 
 ## 源码结构
 
-`Sources/JfredCore` 包含 34 个 Swift 文件，`Sources/Jfred` 包含 51 个 Swift 文件。应用层按五个协调器拆分：`SearchCoordinator`、`ClipboardCoordinator`、`WorkflowCoordinator`、`HotkeyCoordinator` 与 `UniversalActionsCoordinator`；本地存储、浏览器数据与片段包分别位于 `LocalSQLiteStore`、`BrowserData` 与 `SnippetPackage`。
+`Sources/JfredCore` 包含 35 个 Swift 文件，`Sources/Jfred` 包含 51 个 Swift 文件。应用层按五个协调器拆分：`SearchCoordinator`、`ClipboardCoordinator`、`WorkflowCoordinator`、`HotkeyCoordinator` 与 `UniversalActionsCoordinator`；本地存储、浏览器数据与片段包分别位于 `LocalSQLiteStore`、`BrowserData` 与 `SnippetPackage`。
 
-`./scripts/test.sh` 运行 306 个测试（48 个套件）：`JfredCoreTests` 278 个，`JfredAppTests` 28 个。
+`./scripts/test.sh` 运行 336 个测试（49 个套件）：`JfredCoreTests` 301 个，`JfredAppTests` 35 个。
 
 ## 从源码构建
 

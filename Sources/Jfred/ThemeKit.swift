@@ -1013,10 +1013,18 @@ final class IconCache {
         return NSWorkspace.shared.icon(for: .data)
     }
 
+    nonisolated private static let rasterExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "tif", "tiff", "heic", "webp", "bmp",
+    ]
+
     nonisolated private static func artworkImage(at path: String) -> NSImage? {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue else {
             return nil
+        }
+        let ext = (path as NSString).pathExtension.lowercased()
+        if rasterExtensions.contains(ext), let thumb = imageThumbnail(path) {
+            return NSImage(cgImage: thumb.image, size: thumb.size)
         }
         if let image = NSImage(contentsOfFile: path), image.isValid,
            image.size.width > 0, image.size.height > 0, !image.representations.isEmpty {

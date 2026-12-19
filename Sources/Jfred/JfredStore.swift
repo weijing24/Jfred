@@ -78,30 +78,43 @@ enum JfredStore {
         let destination = snapshotURL()
         let parent = destination.deletingLastPathComponent()
         do {
-            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: parent.path)
         } catch {
             return nil
         }
         let staging = parent.appendingPathComponent("LauncherPreferences.incoming")
-        moveAside(staging)
+        try? FileManager.default.removeItem(at: staging)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
         process.arguments = [source.url.path, staging.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
         do {
             try process.run()
         } catch {
-            moveAside(staging)
+            try? FileManager.default.removeItem(at: staging)
             return nil
         }
         process.waitUntilExit()
         guard process.terminationStatus == 0, FileManager.default.fileExists(atPath: staging.path) else {
-            moveAside(staging)
+            try? FileManager.default.removeItem(at: staging)
             return nil
         }
-        moveAside(destination)
+        let backup = parent.appendingPathComponent("LauncherPreferences.previous", isDirectory: true)
+        try? FileManager.default.removeItem(at: backup)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try? FileManager.default.moveItem(at: destination, to: backup)
+        }
         do {
             try FileManager.default.moveItem(at: staging, to: destination)
+            try? FileManager.default.removeItem(at: backup)
         } catch {
+            if !FileManager.default.fileExists(atPath: destination.path),
+               FileManager.default.fileExists(atPath: backup.path) {
+                try? FileManager.default.moveItem(at: backup, to: destination)
+            }
+            try? FileManager.default.removeItem(at: staging)
             return nil
         }
         let marker: [String: String] = [
@@ -143,16 +156,6 @@ enum JfredStore {
             return (url, hash)
         }
         return nil
-    }
-
-    private static func moveAside(_ url: URL) {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return }
-        let trash = URL(fileURLWithPath: "/tmp/grok", isDirectory: true)
-        try? FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
-        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-        let destination = trash.appendingPathComponent("\(url.lastPathComponent).\(stamp).\(UUID().uuidString.prefix(8))")
-        try? FileManager.default.moveItem(at: url, to: destination)
     }
 
     /// Current library: `syncDirectory/ImportedWorkflows`.
@@ -295,16 +298,18 @@ enum JfredStore {
     }
 
     /// Copies every enabled workflow from the Alfred library into Jfred's
-    /// imported library. Used by the explicit "Import from Alfred Library" action.
-    @MainActor
+    /// imported library. Safe to call off the main actor.
     @discardableResult
-    static func importAllFromAlfred() -> Int {
+    static func copyEnabledWorkflowsFromAlfred(syncFolder: String? = nil) -> Int {
         guard let root = preferencesRoot() ?? refreshSnapshot() else { return 0 }
         let source = root.appendingPathComponent("workflows")
         guard let directories = try? FileManager.default.contentsOfDirectory(at: source, includingPropertiesForKeys: nil) else { return 0 }
-        let destinationRoot = importedWorkflowsURL()
+        let destinationRoot = importedWorkflowsURL(syncFolder: syncFolder)
         try? FileManager.default.createDirectory(at: destinationRoot, withIntermediateDirectories: true)
-        let existing = importedBundles()
+        let existingEntries = (try? FileManager.default.contentsOfDirectory(at: destinationRoot, includingPropertiesForKeys: nil)) ?? []
+        let existing = Set(existingEntries.compactMap { entry in
+            plist(at: entry.appendingPathComponent("info.plist"))?["bundleid"] as? String ?? entry.lastPathComponent
+        })
         var count = 0
         for directory in directories {
             guard let info = plist(at: directory.appendingPathComponent("info.plist")),
@@ -320,6 +325,14 @@ enum JfredStore {
             }
         }
         return count
+    }
+
+    /// Copies every enabled workflow from the Alfred library into Jfred's
+    /// imported library. Used by the explicit "Import from Alfred Library" action.
+    @MainActor
+    @discardableResult
+    static func importAllFromAlfred() -> Int {
+        copyEnabledWorkflowsFromAlfred()
     }
 
     private static func loadWorkflows(from workflows: URL) -> [Workflow] {

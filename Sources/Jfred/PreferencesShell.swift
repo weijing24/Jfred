@@ -297,7 +297,7 @@ struct GeneralPane: View {
                                 if focused {
                                     HotkeyCenter.shared.suspend()
                                 } else {
-                                    model.applyHotkeys()
+                                    model.applyHotkeys(force: true)
                                 }
                             }
                         )

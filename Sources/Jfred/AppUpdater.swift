@@ -411,7 +411,9 @@ enum UpdateInstaller {
     fi
     /usr/bin/xattr -dr com.apple.quarantine "$dest" || true
     if ! /usr/bin/open "$dest"; then
-      echo "open failed"
+      echo "open failed, restoring"
+      restore
+      exit 1
     fi
     /bin/rm -rf "$backup"
     /bin/rm -rf "$stage"

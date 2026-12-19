@@ -7,6 +7,11 @@ public enum FileBrowser {
         public var isDirectory: Bool
     }
 
+    public static func isPathQuery(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("/") || trimmed.hasPrefix("~")
+    }
+
     public static func entries(for raw: String) -> [Entry]? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("/") || trimmed.hasPrefix("~") else { return nil }

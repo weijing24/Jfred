@@ -3,33 +3,85 @@ import SwiftUI
 import JfredCore
 import UniformTypeIdentifiers
 
-func artworkImage(from ref: WorkflowIconRef) -> NSImage? {
+func artworkPath(from ref: WorkflowIconRef) -> String? {
     switch ref {
     case .image(let path):
-        return NSImage(contentsOfFile: path)
+        return path
     default:
         return nil
     }
 }
 
-func workflowIconImage(_ workflow: Workflow) -> NSImage? {
-    artworkImage(from: workflow.resolvedIcon())
+func workflowArtworkPath(_ workflow: Workflow) -> String? {
+    artworkPath(from: workflow.resolvedIcon())
 }
 
-func objectIconImage(_ object: WorkflowObject, workflow: Workflow?) -> NSImage? {
+func objectArtworkPath(_ object: WorkflowObject, workflow: Workflow?) -> String? {
     guard let workflow else { return nil }
     let configured = object.config[string: "icon"]
     if !configured.isEmpty {
-        if let image = artworkImage(from: WorkflowIcon.resolve(
+        if let path = artworkPath(from: WorkflowIcon.resolve(
             path: configured,
             workflowRoot: workflow.rootPath,
             workflowSymbol: workflow.symbol,
             objectUID: object.alfredUID
         )) {
-            return image
+            return path
         }
     }
-    return artworkImage(from: workflow.resolvedIcon(objectUID: object.alfredUID))
+    return artworkPath(from: workflow.resolvedIcon(objectUID: object.alfredUID))
+}
+
+/// Renders a workflow or object artwork icon via `IconCache` without doing
+/// synchronous disk decodes inside SwiftUI `body`.
+struct WorkflowArtworkIcon<Fallback: View>: View {
+    var path: String?
+    var side: CGFloat
+    var cornerRadius: CGFloat
+    @ViewBuilder var fallback: () -> Fallback
+
+    @State private var loaded: NSImage?
+    @State private var loadedPath: String?
+
+    var body: some View {
+        let image = currentImage
+        Group {
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: side, height: side)
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+            } else {
+                fallback()
+            }
+        }
+        .task(id: path) {
+            guard let path, !path.isEmpty else {
+                loaded = nil
+                loadedPath = nil
+                return
+            }
+            let request = IconCache.Request(path: path, style: .artwork)
+            if let cached = IconCache.shared.image(for: request) {
+                loaded = cached
+                loadedPath = path
+                return
+            }
+            let target = path
+            _ = IconCache.shared.image(for: request, priority: .high) { image in
+                guard self.path == target else { return }
+                loaded = image
+                loadedPath = target
+            }
+        }
+    }
+
+    private var currentImage: NSImage? {
+        guard let path, !path.isEmpty else { return nil }
+        if loadedPath == path, let loaded { return loaded }
+        return IconCache.shared.image(for: IconCache.Request(path: path, style: .artwork))
+    }
 }
 
 struct WorkflowsPane: View {
@@ -197,13 +249,7 @@ struct WorkflowsPane: View {
             model.selectedWorkflowObject = workflow.searchInputs.first?.id
         } label: {
             HStack(spacing: 8) {
-                if let icon = workflowIconImage(workflow) {
-                    Image(nsImage: icon)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: 28, height: 28)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                } else {
+                WorkflowArtworkIcon(path: workflowArtworkPath(workflow), side: 28, cornerRadius: 6) {
                     Image(systemName: workflow.symbol)
                         .font(.system(size: 12))
                         .frame(width: 28, height: 28)
@@ -588,13 +634,7 @@ struct WorkflowEditor: View {
 
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
-            if let workflow, let icon = workflowIconImage(workflow) {
-                Image(nsImage: icon)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 38, height: 38)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-            } else {
+            WorkflowArtworkIcon(path: workflow.flatMap(workflowArtworkPath), side: 38, cornerRadius: 8) {
                 Image(systemName: workflow?.symbol ?? "bolt.fill")
                     .font(.system(size: 18, weight: .regular))
                     .foregroundStyle(.white)

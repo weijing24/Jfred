@@ -76,13 +76,7 @@ struct WorkflowConfigSheet: View {
 
     private var noConfigurationSheet: some View {
         VStack(spacing: 14) {
-            if let workflow, let icon = workflowIconImage(workflow) {
-                Image(nsImage: icon)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 64, height: 64)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-            } else {
+            WorkflowArtworkIcon(path: workflow.flatMap(workflowArtworkPath), side: 64, cornerRadius: 12) {
                 Image(systemName: "puzzlepiece.extension")
                     .font(.system(size: 34))
                     .frame(width: 64, height: 64)
@@ -258,7 +252,7 @@ struct WorkflowConfigSheet: View {
                     HotkeyCapture(
                         onSet: { code, flags in model.setWorkflowHotkey(workflowID, keyCode: code, modifiers: flags) },
                         onFocus: { focused in
-                            if focused { HotkeyCenter.shared.suspend() } else { model.applyHotkeys() }
+                            if focused { HotkeyCenter.shared.suspend() } else { model.applyHotkeys(force: true) }
                         }
                     )
                 }
@@ -567,7 +561,7 @@ struct WorkflowConfigSheet: View {
                             model.bindWorkflowString(workflowID, object.id, "keychar").wrappedValue = keyDisplayName(keyCode)
                         },
                         onFocus: { focused in
-                            if focused { HotkeyCenter.shared.suspend() } else { model.applyHotkeys() }
+                            if focused { HotkeyCenter.shared.suspend() } else { model.applyHotkeys(force: true) }
                         }
                     )
                 }
@@ -761,14 +755,14 @@ struct WorkflowConfigSheet: View {
 
     private func universalActionIconWell(_ object: WorkflowObject) -> some View {
         let configured = object.config[string: "icon"]
-        let image: NSImage? = {
+        let iconPath: String? = {
             guard !configured.isEmpty, let workflow else { return nil }
-            return artworkImage(from: WorkflowIcon.resolve(path: configured, workflowRoot: workflow.rootPath, workflowSymbol: workflow.symbol, objectUID: object.alfredUID))
+            return artworkPath(from: WorkflowIcon.resolve(path: configured, workflowRoot: workflow.rootPath, workflowSymbol: workflow.symbol, objectUID: object.alfredUID))
         }()
         return ZStack {
             RoundedRectangle(cornerRadius: 4).fill(palette.elevated)
-            if let image {
-                Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(6)
+            WorkflowArtworkIcon(path: iconPath, side: 58, cornerRadius: 4) {
+                EmptyView()
             }
         }
         .frame(width: 70, height: 70)
@@ -1082,7 +1076,7 @@ private struct HotkeyTriggerForm: View {
                                 model.setWorkflowObjectHotkey(workflowID, objectID, keyCode: keyCode, modifiers: flags, display: keyDisplayName(keyCode))
                             },
                             onFocus: { focused in
-                                if focused { HotkeyCenter.shared.suspend() } else { model.applyHotkeys() }
+                                if focused { HotkeyCenter.shared.suspend() } else { model.applyHotkeys(force: true) }
                             }
                         )
                     }

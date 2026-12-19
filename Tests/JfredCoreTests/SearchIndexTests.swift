@@ -267,4 +267,27 @@ struct SearchIndexTests {
         #expect(!Search.results(for: "volume 101", context: context).contains { $0.id.hasPrefix("sys:volume:") })
         #expect(!Search.results(for: "vol", context: context).contains { $0.id.hasPrefix("sys:volume:") })
     }
+
+    @Test func searchIndexCachesBrowserHistoryMatchKeys() {
+        var context = SearchContext()
+        context.preferences.browserHistoryEnabled = true
+        context.preferences.browserHistoryResultMode = "default"
+        context.browserHistory = [
+            BookmarkRecord(id: "Safari:https://swift.org", title: "Swift Language", url: "https://swift.org", source: "Safari"),
+        ]
+        var index = SearchIndex()
+        index.refresh(for: context)
+        #expect(index.isCurrent(for: context))
+        context.index = index
+        #expect(Search.results(for: "swift", context: context).contains { $0.id == "history:Safari:https://swift.org" })
+
+        context.browserHistory.append(
+            BookmarkRecord(id: "Chrome:https://docs.python.org", title: "Python Docs", url: "https://docs.python.org", source: "Chrome")
+        )
+        #expect(!index.isCurrent(for: context))
+        index.refresh(for: context)
+        #expect(index.isCurrent(for: context))
+        context.index = index
+        #expect(Search.results(for: "python", context: context).contains { $0.id == "history:Chrome:https://docs.python.org" })
+    }
 }

@@ -278,39 +278,45 @@ private struct WorkflowGridContainer: View {
 private struct WorkflowGridThumbnail: View {
     var iconPath: String
 
+    private static let imageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "tif", "tiff", "heic", "webp", "bmp",
+    ]
+
     var body: some View {
-        Image(nsImage: image)
+        let expanded = (iconPath as NSString).expandingTildeInPath
+        let symbolName = expanded.hasPrefix("symbol:") ? String(expanded.dropFirst("symbol:".count)) : expanded
+        Group {
+            if expanded.isEmpty {
+                symbolView("photo")
+            } else if !symbolName.contains("/"), !symbolName.contains("."), NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) != nil {
+                symbolView(symbolName)
+            } else if expanded.contains("/") {
+                let ext = (expanded as NSString).pathExtension.lowercased()
+                AppIcon(path: expanded, preview: Self.imageExtensions.contains(ext), side: 64)
+            } else if NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) != nil {
+                symbolView(symbolName)
+            } else {
+                symbolView("doc")
+            }
+        }
+        .padding(8)
+    }
+
+    private func symbolView(_ name: String) -> some View {
+        Image(systemName: name)
             .resizable()
             .scaledToFit()
-            .padding(8)
+            .foregroundStyle(.secondary)
     }
+}
 
-    private var image: NSImage {
-        let path = (iconPath as NSString).expandingTildeInPath
-        if path.isEmpty {
-            return symbol("photo")
-        }
-        let symbolName = path.hasPrefix("symbol:") ? String(path.dropFirst("symbol:".count)) : path
-        if !symbolName.contains("/"), !symbolName.contains("."), let icon = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) {
-            return icon
-        }
-        if FileManager.default.fileExists(atPath: path) {
-            let ext = (path as NSString).pathExtension.lowercased()
-            if ["png", "jpg", "jpeg", "gif", "tif", "tiff", "heic", "webp", "bmp"].contains(ext),
-               let loaded = NSImage(contentsOfFile: path), loaded.isValid {
-                return loaded
-            }
-            return NSWorkspace.shared.icon(forFile: path)
-        }
-        if let icon = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) {
-            return icon
-        }
-        return symbol("doc")
-    }
+private struct UncheckedImagePayload: @unchecked Sendable {
+    var image: NSImage?
+    var dimensions: String
+}
 
-    private func symbol(_ name: String) -> NSImage {
-        NSImage(systemSymbolName: name, accessibilityDescription: nil) ?? NSImage()
-    }
+private struct UncheckedPDFBox: @unchecked Sendable {
+    var document: PDFDocument?
 }
 
 private struct WorkflowImageContainer: View {
@@ -320,6 +326,7 @@ private struct WorkflowImageContainer: View {
     @State private var dragOrigin: CGSize?
     @State private var loadedImage: NSImage?
     @State private var loadedDimensions = ""
+    @State private var loadingImage = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -333,6 +340,9 @@ private struct WorkflowImageContainer: View {
                             .offset(x: model.workflowImageOffsetWidth, y: model.workflowImageOffsetHeight)
                             .gesture(drag)
                             .simultaneousGesture(magnify)
+                    } else if loadingImage {
+                        ProgressView()
+                            .controlSize(.small)
                     } else {
                         Text("Can't open \(fileName)")
                             .foregroundStyle(.secondary)
@@ -365,23 +375,35 @@ private struct WorkflowImageContainer: View {
                 }.font(.system(size: 12)))
             )
         }
-        .onAppear { loadImage() }
-        .onChange(of: expandedPath) { _, _ in loadImage() }
+        .task(id: expandedPath) {
+            loadingImage = true
+            loadedImage = nil
+            loadedDimensions = ""
+            let targetPath = expandedPath
+            let payload = await Task.detached(priority: .userInitiated) {
+                Self.decodeImage(at: targetPath)
+            }.value
+            guard !Task.isCancelled else { return }
+            loadedImage = payload.image
+            loadedDimensions = payload.dimensions
+            loadingImage = false
+        }
     }
 
     private var expandedPath: String { (state.path as NSString).expandingTildeInPath }
     private var fileName: String { URL(fileURLWithPath: expandedPath).lastPathComponent }
 
-    private func loadImage() {
-        let image = NSImage(contentsOfFile: expandedPath)
-        loadedImage = image
+    nonisolated private static func decodeImage(at path: String) -> UncheckedImagePayload {
+        let image = NSImage(contentsOfFile: path)
+        let dimensions: String
         if let rep = image?.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 {
-            loadedDimensions = "\(rep.pixelsWide) × \(rep.pixelsHigh)"
+            dimensions = "\(rep.pixelsWide) × \(rep.pixelsHigh)"
         } else if let size = image?.size, size.width > 0, size.height > 0 {
-            loadedDimensions = "\(Int(size.width.rounded())) × \(Int(size.height.rounded()))"
+            dimensions = "\(Int(size.width.rounded())) × \(Int(size.height.rounded()))"
         } else {
-            loadedDimensions = ""
+            dimensions = ""
         }
+        return UncheckedImagePayload(image: image, dimensions: dimensions)
     }
 
     private var drag: some Gesture {
@@ -417,10 +439,22 @@ private struct WorkflowImageContainer: View {
     }
 
     private func copyImage() {
-        guard let image = NSImage(contentsOfFile: expandedPath) else { return }
-        let board = NSPasteboard.general
-        board.clearContents()
-        board.writeObjects([image])
+        if let image = loadedImage, image.isValid {
+            let board = NSPasteboard.general
+            board.clearContents()
+            board.writeObjects([image])
+            return
+        }
+        let targetPath = expandedPath
+        Task.detached(priority: .userInitiated) {
+            let payload = Self.decodeImage(at: targetPath)
+            await MainActor.run {
+                guard let image = payload.image, image.isValid else { return }
+                let board = NSPasteboard.general
+                board.clearContents()
+                board.writeObjects([image])
+            }
+        }
     }
 }
 
@@ -539,16 +573,25 @@ private struct WorkflowPDFRepresentable: NSViewRepresentable {
     }
 
     private func load(_ view: PDFView, context: Context, page: Int) {
-        let url = URL(fileURLWithPath: path)
-        view.document = PDFDocument(url: url)
-        let count = view.document?.pageCount ?? 0
-        context.coordinator.noteCount(count)
-        guard let document = view.document, count > 0 else { return }
-        let index = min(max(0, page - 1), count - 1)
-        if let target = document.page(at: index) {
-            context.coordinator.syncingPage = true
-            view.go(to: target)
-            context.coordinator.syncingPage = false
+        let targetPath = path
+        let coordinator = context.coordinator
+        coordinator.loadTask?.cancel()
+        view.document = nil
+        coordinator.loadTask = Task {
+            let box = await Task.detached(priority: .userInitiated) {
+                UncheckedPDFBox(document: PDFDocument(url: URL(fileURLWithPath: targetPath)))
+            }.value
+            guard !Task.isCancelled, coordinator.path == targetPath else { return }
+            view.document = box.document
+            let count = box.document?.pageCount ?? 0
+            coordinator.noteCount(count)
+            guard let document = box.document, count > 0 else { return }
+            let index = min(max(0, page - 1), count - 1)
+            if let target = document.page(at: index) {
+                coordinator.syncingPage = true
+                view.go(to: target)
+                coordinator.syncingPage = false
+            }
         }
     }
 
@@ -558,6 +601,7 @@ private struct WorkflowPDFRepresentable: NSViewRepresentable {
         var onPageCount: (Int) -> Void
         var onPageChange: (Int) -> Void
         var lastCount = -1
+        var loadTask: Task<Void, Never>?
         var lastZoom: Double?
         var syncingPage = false
         nonisolated(unsafe) private var observer: NSObjectProtocol?
@@ -593,6 +637,8 @@ private struct WorkflowPDFRepresentable: NSViewRepresentable {
         }
 
         func stopObserving() {
+            loadTask?.cancel()
+            loadTask = nil
             if let observer {
                 NotificationCenter.default.removeObserver(observer)
                 self.observer = nil

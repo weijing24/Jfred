@@ -122,6 +122,38 @@ struct UniversalActionsAndHotkeyTests {
         #expect(coordinator.clipboardHotkeyWarning.isEmpty)
         #expect(coordinator.hotkeyWarning.isEmpty)
     }
+
+    @Test func hotkeyCoordinatorSkipsRebindWhenOnlyCanvasPositionsChange() {
+        let keys = HotkeyDouble()
+        let coordinator = HotkeyCoordinator(registrar: keys)
+        let preferences = Preferences()
+        var object = WorkflowObject(kind: .hotkey, config: [
+            "hotkey": .integer(40),
+            "hotmod": .integer(256),
+            "action": .integer(0),
+        ], position: WorkflowPoint(x: 40, y: 40))
+        var workflow = Workflow(
+            name: "Canvas",
+            author: "",
+            symbol: "bolt.fill",
+            tint: "561D7E",
+            enabled: true,
+            builtin: nil,
+            objects: [object],
+            connections: []
+        )
+        coordinator.apply(preferences: preferences, workflows: [workflow], statusItemHidden: false)
+        let initialCalls = keys.registerCalls
+        #expect(initialCalls > 0)
+
+        object.position = WorkflowPoint(x: 220, y: 180)
+        workflow.objects = [object]
+        coordinator.apply(preferences: preferences, workflows: [workflow], statusItemHidden: false)
+        #expect(keys.registerCalls == initialCalls)
+
+        coordinator.apply(preferences: preferences, workflows: [workflow], statusItemHidden: false, force: true)
+        #expect(keys.registerCalls > initialCalls)
+    }
 }
 
 private func fileItem(_ id: String, _ path: String, kind: String = "file") -> SearchResult {
@@ -217,10 +249,12 @@ private final class HotkeyDouble: @MainActor HotkeyRegistering {
     }
 
     var registrations: [Registration] = []
+    var registerCalls = 0
     var unregistered: [UInt32] = []
     var outcomes: [UInt32: HotkeyRegistration] = [:]
 
     func register(id: UInt32, keyCode: UInt32, modifiers: UInt32, label: String, handler: @escaping () -> Void) -> HotkeyRegistration {
+        registerCalls += 1
         registrations.removeAll { $0.id == id }
         registrations.append(Registration(id: id, keyCode: keyCode, modifiers: modifiers, label: label))
         return outcomes[id] ?? .registered

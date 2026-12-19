@@ -75,6 +75,7 @@ struct ClipboardSample: Sendable, Equatable {
 
 @MainActor
 protocol ClipboardSampling: AnyObject {
+    var currentChangeCount: Int { get }
     func sample() -> ClipboardSample
 }
 
@@ -144,6 +145,7 @@ final class ClipboardCoordinator {
     @ObservationIgnored private(set) var imageIO: Task<Void, Never>?
     /// Image directory swept for orphans. Nil uses the local ClipImages folder.
     @ObservationIgnored var clipImagesRoot: URL?
+    @ObservationIgnored private var lastOrphanSweep: Date?
 
     init(
         imageStore: any ClipboardImageStoring = ClipboardImageStore.shared,
@@ -216,8 +218,10 @@ final class ClipboardCoordinator {
     }
 
     func poll(preferences: Preferences) {
+        guard preferences.clipboardEnabled else { return }
+        guard sampler.currentChangeCount != clipChange else { return }
         let sample = sampler.sample()
-        guard preferences.clipboardEnabled, sample.changeCount != clipChange else { return }
+        guard sample.changeCount != clipChange else { return }
         clipChange = sample.changeCount
         prune(preferences: preferences)
         if sample.isOwnWrite { return }
@@ -277,7 +281,10 @@ final class ClipboardCoordinator {
 
     func prune(preferences: Preferences, now: Date? = nil) {
         let stamp = now ?? clock()
-        sweepOrphanImages(now: stamp)
+        if lastOrphanSweep == nil || abs(stamp.timeIntervalSince(lastOrphanSweep!)) >= 300 {
+            sweepOrphanImages(now: stamp)
+            lastOrphanSweep = stamp
+        }
         guard !clips.isEmpty else { return }
         var removed: [ClipItem] = []
         clips.removeAll { clip in
@@ -442,6 +449,8 @@ final class ClipboardCoordinator {
 
 @MainActor
 final class LiveClipboardSampler: ClipboardSampling {
+    var currentChangeCount: Int { NSPasteboard.general.changeCount }
+
     func sample() -> ClipboardSample {
         let board = NSPasteboard.general
         let captured = ClipboardBoard.capture(board)
@@ -489,7 +498,7 @@ final class SystemClipboardSound: ClipboardSoundPlaying {
 
 struct LiveClipStore: ClipPersisting {
     func upsert(_ clip: ClipItem) {
-        guard let store = try? LocalSQLiteStore(directory: SupportPaths.localDirectory()) else { return }
+        guard let store = LocalStorePool.shared.store(at: SupportPaths.localDirectory()) else { return }
         store.upsertClip(clip)
     }
 }

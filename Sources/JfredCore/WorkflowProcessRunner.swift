@@ -30,8 +30,8 @@ public final class ProcessWorkflowRunner: WorkflowScriptRunning, @unchecked Send
             ?? fileManager.temporaryDirectory.appendingPathComponent("JfredWorkflowCache", isDirectory: true)
         let data = request.environment["alfred_workflow_data"].map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? fileManager.temporaryDirectory.appendingPathComponent("JfredWorkflowData", isDirectory: true)
-        try? fileManager.createDirectory(at: cache, withIntermediateDirectories: true)
-        try? fileManager.createDirectory(at: data, withIntermediateDirectories: true)
+        try? fileManager.createDirectory(at: cache, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? fileManager.createDirectory(at: data, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
 
         var temporaryScript: URL?
         defer {
@@ -64,6 +64,7 @@ public final class ProcessWorkflowRunner: WorkflowScriptRunning, @unchecked Send
             let url = cache.appendingPathComponent("jfred-\(request.objectID.uuidString)-\(UUID().uuidString).\(suffix)")
             do {
                 try source.write(to: url, atomically: true, encoding: .utf8)
+                try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             } catch {
                 return WorkflowScriptOutput(error: "Could not stage script: \(error.localizedDescription)")
             }
@@ -71,7 +72,7 @@ public final class ProcessWorkflowRunner: WorkflowScriptRunning, @unchecked Send
             switch request.language {
             case .external:
                 if source.hasPrefix("#!") {
-                    try? fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+                    try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
                     executable = url.path
                 } else {
                     executable = "/bin/bash"
@@ -312,35 +313,68 @@ final class ScriptProcessHandle: @unchecked Sendable {
     /// runs under /bin/bash, which does not pass SIGTERM on to a command it is
     /// waiting for, such as `python3 filter.py`; that command would keep
     /// running and keep the output pipe open.
+    private struct ProcessIdentity: Sendable {
+        var pid: pid_t
+        var startSec: UInt64
+        var startUsec: UInt64
+    }
+
     static func terminateTree(_ process: Process) {
         guard process.isRunning else { return }
         let root = process.processIdentifier
-        // Collect descendants before signalling: once a parent exits, its
-        // children move to launchd and can no longer be found from here.
-        let pids = [root] + Self.descendants(of: root)
-        for pid in pids {
+        // Collect descendants and their start timestamps before signalling: once
+        // a parent exits, children reparent to launchd, and start timestamps let
+        // the delayed SIGKILL skip any PID recycled by macOS in the meantime.
+        let descendantPIDs = Self.descendants(of: root)
+        let descendantTargets: [ProcessIdentity] = descendantPIDs.compactMap { pid in
+            guard let start = Self.processStartTime(pid) else { return nil }
+            return ProcessIdentity(pid: pid, startSec: start.sec, startUsec: start.usec)
+        }
+        kill(root, SIGTERM)
+        for pid in descendantPIDs {
             kill(pid, SIGTERM)
         }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
-            // The root is still our child until it is reaped, so its pid cannot
-            // have been reused; the descendants were found a second ago.
-            guard process.isRunning || pids.count > 1 else { return }
-            for pid in pids where kill(pid, 0) == 0 {
-                kill(pid, SIGKILL)
+            if process.isRunning {
+                kill(root, SIGKILL)
+            }
+            for target in descendantTargets {
+                guard let current = Self.processStartTime(target.pid),
+                      current.sec == target.startSec,
+                      current.usec == target.startUsec else { continue }
+                kill(target.pid, SIGKILL)
             }
         }
     }
 
+    private static func processStartTime(_ pid: pid_t) -> (sec: UInt64, usec: UInt64)? {
+        var info = proc_bsdinfo()
+        let expected = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        let size = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, expected)
+        guard size == expected else { return nil }
+        return (info.pbi_start_tvsec, info.pbi_start_tvusec)
+    }
+
     static func descendants(of root: pid_t) -> [pid_t] {
         var found: [pid_t] = []
+        var seen: Set<pid_t> = [root]
         var queue: [pid_t] = [root]
-        while let parent = queue.popLast(), found.count < 512 {
-            var children = [pid_t](repeating: 0, count: 128)
-            let count = proc_listchildpids(parent, &children, Int32(MemoryLayout<pid_t>.stride * children.count))
-            guard count > 0 else { continue }
-            for child in children.prefix(Int(count)) where child > 0 {
+        while let parent = queue.popLast(), found.count < 2_048 {
+            var capacity = 128
+            var children: [pid_t] = []
+            while capacity <= 2_048 {
+                var buffer = [pid_t](repeating: 0, count: capacity)
+                let returned = proc_listchildpids(parent, &buffer, Int32(MemoryLayout<pid_t>.stride * capacity))
+                if returned <= 0 { break }
+                let positive = buffer.prefix(min(Int(returned), capacity)).filter { $0 > 0 }
+                children = positive
+                if positive.count < capacity { break }
+                capacity *= 2
+            }
+            for child in children where seen.insert(child).inserted {
                 found.append(child)
                 queue.append(child)
+                if found.count >= 2_048 { break }
             }
         }
         return found

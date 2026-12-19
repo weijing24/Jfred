@@ -57,6 +57,7 @@ public struct SearchIndex: Sendable {
     private(set) var snippets = Section<Snippet, SnippetEntry>()
     private(set) var workflows = Section<Workflow, WorkflowEntry>()
     private(set) var links = Section<LinkRecord, [MatchKey]>()
+    private(set) var browserHistory = Section<BookmarkRecord, [MatchKey]>()
     private(set) var opItems = Section<AppRecord, MatchKey>()
     private(set) var systemKeywordSource: [String: String] = [:]
     /// Custom system command keywords from preferences, by command id.
@@ -86,6 +87,7 @@ public struct SearchIndex: Sendable {
             return WorkflowEntry(keyword: keyword, keys: [MatchKey(workflow.name), MatchKey(keyword)])
         }
         links.refresh(context.links) { [MatchKey($0.title), MatchKey($0.url)] }
+        browserHistory.refresh(context.browserHistory) { [MatchKey($0.title), MatchKey($0.url)] }
         opItems.refresh(context.opItems) { MatchKey($0.name) }
         let custom = context.preferences.systemKeywords
         if custom != systemKeywordSource {
@@ -102,6 +104,7 @@ public struct SearchIndex: Sendable {
             && snippets.isCurrent(context.snippets)
             && workflows.isCurrent(context.workflows)
             && links.isCurrent(context.links)
+            && browserHistory.isCurrent(context.browserHistory)
             && opItems.isCurrent(context.opItems)
             && systemKeywordSource == context.preferences.systemKeywords
     }

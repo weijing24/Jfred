@@ -315,7 +315,7 @@ public enum Search {
                 ))
             }
         }
-        appendBrowserHistory(&found, trimmed: trimmed, query: query, context: context)
+        appendBrowserHistory(&found, trimmed: trimmed, query: query, context: context, index: index)
 
         let primaryCount = found.filter { $0.tier <= 2 }.count
         if primaryCount < 6, query.folded.count >= 2 {
@@ -397,7 +397,12 @@ public enum Search {
     }
 
     public static func wantsDefinition(raw: String) -> String? {
-        argument(of: "define", in: raw.trimmingCharacters(in: .whitespacesAndNewlines))
+        wantsDefinition(raw: raw, preferences: Preferences())
+    }
+
+    public static func wantsDefinition(raw: String, preferences: Preferences) -> String? {
+        guard preferences.dictionaryEnabled, preferences.dictionaryDefineEnabled else { return nil }
+        return argument(of: preferences.dictionaryDefineKeyword, in: raw.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     private static func fileResults(query: String, context: SearchContext) -> [SearchResult] {
@@ -764,17 +769,20 @@ public enum Search {
                 ))
             }
         }
+        let needle = clipQuery.isEmpty ? "" : fold(clipQuery)
         let filtered = context.clips.filter { clip in
-            guard !clipQuery.isEmpty else { return true }
-            let needle = fold(clipQuery)
+            guard !needle.isEmpty else { return true }
             if fold(clip.text).contains(needle) || fold(clip.ocrText).contains(needle) { return true }
             guard clip.kind == "file" else { return false }
             let paths = clip.filePaths ?? []
             let names = paths.map { ($0 as NSString).lastPathComponent }
             return fold((paths + names).joined(separator: "\n")).contains(needle)
         }
+        let clipCap = context.preferences.clipboardSnippetsAtTop
+            ? max(0, resultLimit - snippets.count)
+            : resultLimit
         var clips: [SearchResult] = []
-        for clip in filtered {
+        for clip in filtered.prefix(clipCap) {
             let kind = clip.kind ?? "text"
             let title: String
             let subtitle: String
@@ -896,7 +904,7 @@ extension Search {
         return rows
     }
 
-    private static func appendBrowserHistory(_ found: inout [SearchResult], trimmed: String, query: MatchQuery, context: SearchContext) {
+    private static func appendBrowserHistory(_ found: inout [SearchResult], trimmed: String, query: MatchQuery, context: SearchContext, index: SearchIndex) {
         let prefs = context.preferences
         guard prefs.browserHistoryEnabled, !context.browserHistory.isEmpty else { return }
         let mode = prefs.browserHistoryResultMode
@@ -922,8 +930,7 @@ extension Search {
         }
         let historyQuery = needle == trimmed ? query : MatchQuery(needle)
         guard historyQuery.folded.count >= (mode == "keyword" ? 1 : 2) else { return }
-        for record in context.browserHistory {
-            let keys = [MatchKey(record.title), MatchKey(record.url)]
+        for (record, keys) in zip(index.browserHistory.records, index.browserHistory.entries) {
             guard let match = keptMatch(historyQuery, keys, dampen: 0.9) else { continue }
             found.append(historyRow(record, score: match.score, tier: match.tier))
         }

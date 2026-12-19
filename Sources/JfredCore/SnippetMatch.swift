@@ -53,3 +53,51 @@ public enum SnippetMatching {
         return nil
     }
 }
+
+/// Pure keystroke-buffer state machine for auto-expanding snippets.
+public enum SnippetTypingBuffer {
+    private static let resetKeyCodes: Set<UInt16> = [
+        36, 53, 76,
+        115, 116, 117, 119, 121,
+        123, 124, 125, 126,
+    ]
+
+    /// Updates `buffer` for one key-down event. Returns `true` when a printable
+    /// character or delimiter was appended and the caller should check for a match.
+    @discardableResult
+    public static func consume(
+        buffer: inout String,
+        keyCode: UInt16,
+        text: String,
+        hasCommandOrCtrlOrAlt: Bool,
+        maxCount: Int = 160
+    ) -> Bool {
+        if hasCommandOrCtrlOrAlt {
+            buffer = ""
+            return false
+        }
+        if keyCode == 51 {
+            if !buffer.isEmpty { buffer.removeLast() }
+            return false
+        }
+        if resetKeyCodes.contains(keyCode) {
+            buffer = ""
+            return false
+        }
+        guard text.count == 1, let character = text.first else {
+            buffer = ""
+            return false
+        }
+        if let scalar = character.unicodeScalars.first, character.unicodeScalars.count == 1 {
+            if (scalar.value < 0x20 && character != "\t") || scalar.value == 0x7F || (0xF700...0xF8FF).contains(scalar.value) {
+                buffer = ""
+                return false
+            }
+        }
+        buffer.append(character)
+        if buffer.count > maxCount {
+            buffer.removeFirst(buffer.count - maxCount)
+        }
+        return true
+    }
+}

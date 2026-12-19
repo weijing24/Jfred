@@ -29,7 +29,64 @@ final class HotkeyCoordinator {
     var workflowHotkeyWarnings: [String] = []
     var doubleTapWarning = ""
 
+    private struct AppliedConfiguration: Equatable {
+        struct ObjectEntry: Equatable {
+            var id: UUID
+            var title: String
+            var keyCode: Int
+            var carbonModifiers: Int
+        }
+
+        struct WorkflowEntry: Equatable {
+            var id: UUID
+            var name: String
+            var keyword: String
+            var hotkey: Hotkey?
+            var objects: [ObjectEntry]
+        }
+
+        var launcherHotkey: Hotkey
+        var selectionHotkey: Hotkey
+        var clipboardEnabled: Bool
+        var clipboardHotkey: Hotkey
+        var doubleTapModifier: DoubleTapModifier
+        var doubleTapAction: DoubleTapAction
+        var doubleTapThreshold: Double
+        var statusItemHidden: Bool
+        var workflows: [WorkflowEntry]
+
+        init(preferences: Preferences, workflows: [Workflow], statusItemHidden: Bool) {
+            launcherHotkey = preferences.hotkey
+            selectionHotkey = preferences.selectionHotkey
+            clipboardEnabled = preferences.clipboardEnabled
+            clipboardHotkey = preferences.clipboardHotkey
+            doubleTapModifier = preferences.doubleTapModifier
+            doubleTapAction = preferences.doubleTapAction
+            doubleTapThreshold = preferences.doubleTapThreshold
+            self.statusItemHidden = statusItemHidden
+            self.workflows = workflows.filter(\.enabled).map { workflow in
+                let objects = workflow.objects.filter { $0.kind == .hotkey }.compactMap { object -> ObjectEntry? in
+                    guard let config = object.hotkeyConfig, config.carbonModifiers != 0 else { return nil }
+                    return ObjectEntry(
+                        id: object.id,
+                        title: object.title,
+                        keyCode: config.keyCode,
+                        carbonModifiers: config.carbonModifiers
+                    )
+                }
+                return WorkflowEntry(
+                    id: workflow.id,
+                    name: workflow.name,
+                    keyword: objects.isEmpty ? workflow.keyword : "",
+                    hotkey: objects.isEmpty ? workflow.hotkey : nil,
+                    objects: objects
+                )
+            }
+        }
+    }
+
     @ObservationIgnored private var workflowHotkeyIDs: [UInt32] = []
+    @ObservationIgnored private var lastApplied: AppliedConfiguration?
     @ObservationIgnored var registrar: any HotkeyRegistering
     @ObservationIgnored var doubleTapCenter: any DoubleTapConfiguring
     @ObservationIgnored weak var host: HotkeyCoordinatorHost?
@@ -39,7 +96,10 @@ final class HotkeyCoordinator {
         self.doubleTapCenter = doubleTapCenter
     }
 
-    func apply(preferences: Preferences, workflows: [Workflow], statusItemHidden: Bool) {
+    func apply(preferences: Preferences, workflows: [Workflow], statusItemHidden: Bool, force: Bool = false) {
+        let configuration = AppliedConfiguration(preferences: preferences, workflows: workflows, statusItemHidden: statusItemHidden)
+        if !force, lastApplied == configuration { return }
+        lastApplied = configuration
         let launcherHotkey = registrar.register(
             id: 1,
             keyCode: UInt32(preferences.hotkey.keyCode),

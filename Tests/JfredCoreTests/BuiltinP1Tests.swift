@@ -279,6 +279,69 @@ struct BuiltinP1Tests {
         }
     }
 
+    @Test func workflowPackageRejectsSymlinkArchive() throws {
+        let root = try scratch("workflow-symlink")
+        let source = root.appendingPathComponent("pkg", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let plistData = try PropertyListSerialization.data(
+            fromPropertyList: ["name": "Linked", "bundleid": "dev.jim.linked", "objects": [] as [Any], "connections": [:] as [String: Any]],
+            format: .xml,
+            options: 0
+        )
+        try plistData.write(to: source.appendingPathComponent("info.plist"))
+        try FileManager.default.createSymbolicLink(at: source.appendingPathComponent("escape.sh"), withDestinationURL: URL(fileURLWithPath: "/etc/hosts"))
+        let archive = root.appendingPathComponent("linked.alfredworkflow")
+        try zipDirectory(source, to: archive)
+        let destination = root.appendingPathComponent("out", isDirectory: true)
+        let result = WorkflowPackage.extract(from: archive, to: destination)
+        #expect(result == .failure(.unsafePath))
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+    }
+
+    @Test func wantsDefinitionHonorsCustomKeywordAndDisabledToggle() {
+        var preferences = Preferences()
+        preferences.dictionaryEnabled = true
+        preferences.dictionaryDefineEnabled = true
+        preferences.dictionaryDefineKeyword = "d"
+        #expect(Search.wantsDefinition(raw: "d swift", preferences: preferences) == "swift")
+        #expect(Search.wantsDefinition(raw: "define swift", preferences: preferences) == nil)
+
+        preferences.dictionaryDefineEnabled = false
+        #expect(Search.wantsDefinition(raw: "d swift", preferences: preferences) == nil)
+    }
+
+    @Test func cancelledScriptFilterReturnsNil() async {
+        struct CancelledRunner: WorkflowScriptRunning {
+            func run(_ request: WorkflowScriptRequest) async -> WorkflowScriptOutput {
+                WorkflowScriptOutput(status: -1, error: WorkflowScriptOutput.cancelledError)
+            }
+        }
+        let input = WorkflowObject(kind: .scriptFilter, config: ["keyword": .string("sf"), "script": .string("echo hi")])
+        let workflow = Workflow(name: "CancelTest", author: "", symbol: "bolt.fill", tint: "561D7E", enabled: true, builtin: nil, objects: [input], connections: [])
+        let engine = WorkflowEngine(workflow: workflow, runner: CancelledRunner())
+        let invocation = WorkflowInvocation(workflowID: workflow.id, inputID: input.id, keyword: "sf", argument: "q")
+        let result = await engine.scriptFilterResult(input, invocation: invocation)
+        #expect(result == nil)
+    }
+
+    @Test func snippetTypingBufferHandlesBackspaceAndNavigationKeys() {
+        var buffer = ""
+        for ch in ";datf" {
+            #expect(SnippetTypingBuffer.consume(buffer: &buffer, keyCode: 0, text: String(ch), hasCommandOrCtrlOrAlt: false))
+        }
+        #expect(!SnippetTypingBuffer.consume(buffer: &buffer, keyCode: 51, text: "\u{08}", hasCommandOrCtrlOrAlt: false))
+        #expect(buffer == ";dat")
+        #expect(SnippetTypingBuffer.consume(buffer: &buffer, keyCode: 14, text: "e", hasCommandOrCtrlOrAlt: false))
+        #expect(SnippetTypingBuffer.consume(buffer: &buffer, keyCode: 49, text: " ", hasCommandOrCtrlOrAlt: false))
+        #expect(buffer == ";date ")
+        let match = SnippetMatching.expansion(buffer: buffer, table: [";date": "{date}"], wordBased: true, expandImmediately: false)
+        #expect(match?.keyword == ";date")
+        #expect(match?.deletes == 6)
+
+        #expect(!SnippetTypingBuffer.consume(buffer: &buffer, keyCode: 123, text: "\u{F702}", hasCommandOrCtrlOrAlt: false))
+        #expect(buffer.isEmpty)
+    }
+
     @Test func loadsSafariAndChromiumBookmarks() throws {
         let root = try scratch("bookmarks")
         let safari = root.appendingPathComponent("Bookmarks.plist")

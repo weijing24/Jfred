@@ -50,11 +50,17 @@ enum Shell {
         let group = DispatchGroup()
         group.enter()
         process.terminationHandler = { _ in group.leave() }
+        var timedOut = false
         if group.wait(timeout: .now() + timeout) == .timedOut {
+            timedOut = true
             process.terminate()
             _ = group.wait(timeout: .now() + 0.6)
         }
         handle.readabilityHandler = nil
+        if !timedOut {
+            let tail = handle.availableData
+            if !tail.isEmpty { collected.append(tail) }
+        }
         return String(data: collected.snapshot(), encoding: .utf8) ?? ""
     }
 
@@ -604,9 +610,11 @@ final class SnippetExpander: @unchecked Sendable {
     private var enabled = false
     private var suspended = false
     private var snippets: [String: String] = [:]
+    private var richSnippets: [String: Data] = [:]
     private var buffer = ""
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
+    private var tapWarningStorage = ""
     private var wordBased = true
     private var playSound = true
     private var restoreClipboard = true
@@ -621,6 +629,12 @@ final class SnippetExpander: @unchecked Sendable {
         return source
     }()
 
+    var tapWarning: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return tapWarningStorage
+    }
+
     func update(enabled: Bool, snippets: [Snippet], wordBased: Bool = true, playSound: Bool = true, restoreClipboard: Bool = true, ignoreApps: [String] = [], expandImmediately: Bool = false) {
         lock.lock()
         self.enabled = enabled
@@ -629,7 +643,16 @@ final class SnippetExpander: @unchecked Sendable {
         self.restoreClipboard = restoreClipboard
         self.expandImmediately = expandImmediately
         self.ignoreApps = ignoreApps
-        self.snippets = Dictionary(snippets.filter(\.autoExpand).map { ($0.keyword, $0.text) }, uniquingKeysWith: { first, _ in first })
+        let autoExpandable = snippets.filter(\.autoExpand)
+        self.snippets = Dictionary(autoExpandable.map { ($0.keyword, $0.text) }, uniquingKeysWith: { first, _ in first })
+        self.richSnippets = Dictionary(
+            autoExpandable.compactMap { snippet -> (String, Data)? in
+                guard let rtf = snippet.rtf, !rtf.isEmpty else { return nil }
+                return (snippet.keyword, rtf)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        if !enabled { tapWarningStorage = "" }
         lock.unlock()
         watchFrontmostApp()
         if enabled { install() }
@@ -658,11 +681,17 @@ final class SnippetExpander: @unchecked Sendable {
             }
             SnippetExpander.shared.handle(event)
             return Unmanaged.passUnretained(event)
-        }, userInfo: nil) else { return }
+        }, userInfo: nil) else {
+            lock.lock()
+            tapWarningStorage = "Snippet auto-expansion needs Accessibility or Input Monitoring permission. Open System Settings → Privacy & Security and allow Jfred."
+            lock.unlock()
+            return
+        }
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, created, 0)
         lock.lock()
         tap = created
         self.source = source
+        tapWarningStorage = ""
         lock.unlock()
         // A .defaultTap holds every keystroke in every app until the callback
         // returns. Serve it from its own run loop so a busy main thread (a
@@ -746,47 +775,60 @@ final class SnippetExpander: @unchecked Sendable {
             return
         }
         let flags = event.flags
-        if flags.contains(.maskCommand) || flags.contains(.maskControl) || flags.contains(.maskAlternate) {
-            clearBuffer()
-            return
-        }
+        let hasModifier = flags.contains(.maskCommand) || flags.contains(.maskControl) || flags.contains(.maskAlternate)
+        let keyCode = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
         var chars = [UniChar](repeating: 0, count: 4)
         var length = 0
         event.keyboardGetUnicodeString(maxStringLength: 4, actualStringLength: &length, unicodeString: &chars)
         let text = String(utf16CodeUnits: chars, count: length)
-        guard text.count == 1, let character = text.first else {
-            clearBuffer()
-            return
-        }
         lock.lock()
-        buffer.append(character)
-        if buffer.count > 160 { buffer.removeFirst(buffer.count - 160) }
+        let shouldCheck = SnippetTypingBuffer.consume(
+            buffer: &buffer,
+            keyCode: keyCode,
+            text: text,
+            hasCommandOrCtrlOrAlt: hasModifier
+        )
         let current = buffer
+        let rtfTable = richSnippets
         lock.unlock()
+        guard shouldCheck else { return }
         guard let match = SnippetMatching.expansion(buffer: current, table: table, wordBased: wordBasedMatch, expandImmediately: immediate) else { return }
+        let rtf = rtfTable[match.keyword]
         clearBuffer()
         DispatchQueue.main.async {
-            self.expand(match.replacement, deleting: match.deletes)
+            self.expand(match.replacement, rtf: rtf, deleting: match.deletes)
         }
     }
 
     /// Replace the typed keyword with the snippet. Pasteboard work stays on main.
     @MainActor
-    private func expand(_ replacement: String, deleting deletes: Int) {
+    private func expand(_ replacement: String, rtf: Data?, deleting deletes: Int) {
         // Read before the temporary write below replaces the clipboard.
         let history = AppRuntime.model?.clipboardCoordinator.recentTextHistory() ?? []
         let expansion = expandSnippet(replacement, clipboard: TemporaryClipboard.userText(), clipboardHistory: history)
+        let pasteDelayMs = AppRuntime.model?.preferences.pasteDelayMs ?? 80
+        let restoreDelay = max(0.35, Double(max(0, pasteDelayMs)) / 1000.0 + 0.25)
         lock.lock()
         buffer = ""
         let restore = restoreClipboard
         let sound = playSound
         lock.unlock()
         postSynthetic(KeyCode.delete, count: deletes)
-        let pending = TemporaryClipboard.write(expansion.text, restoring: restore)
+        let pending: ClipboardRestore?
+        if let rtf, !rtf.isEmpty {
+            pending = TemporaryClipboard.writeRich(rtf: rtf, plainText: expansion.text, restoring: restore)
+        } else {
+            pending = TemporaryClipboard.write(expansion.text, restoring: restore)
+        }
         postSynthetic(KeyCode.v, flags: .maskCommand)
-        postSynthetic(KeyCode.leftArrow, count: expansion.cursorOffset)
+        if expansion.cursorOffset > 0 {
+            let offset = expansion.cursorOffset
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                self.postSynthetic(KeyCode.leftArrow, count: offset)
+            }
+        }
         if let pending {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + restoreDelay) {
                 TemporaryClipboard.restore(pending)
             }
         }
@@ -881,5 +923,34 @@ enum SupportPaths {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try? FileManager.default.copyItem(at: legacy, to: destination)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+    }
+}
+
+/// Shared WAL SQLite handles keyed by directory so hot paths reuse one open
+/// connection instead of re-opening and re-running schema checks on every write.
+final class LocalStorePool: @unchecked Sendable {
+    static let shared = LocalStorePool()
+    private let lock = NSLock()
+    private var stores: [String: LocalSQLiteStore] = [:]
+
+    func store(at directory: URL) -> LocalSQLiteStore? {
+        let key = directory.standardizedFileURL.path
+        let dbPath = directory.appendingPathComponent(LocalSQLiteStore.fileName).path
+        lock.lock()
+        if let cached = stores[key], FileManager.default.fileExists(atPath: dbPath) {
+            lock.unlock()
+            return cached
+        }
+        stores[key] = nil
+        lock.unlock()
+        guard let opened = try? LocalSQLiteStore(directory: directory) else { return nil }
+        lock.lock()
+        if let existing = stores[key], FileManager.default.fileExists(atPath: dbPath) {
+            lock.unlock()
+            return existing
+        }
+        stores[key] = opened
+        lock.unlock()
+        return opened
     }
 }

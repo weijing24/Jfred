@@ -520,7 +520,8 @@ final class WorkflowCoordinator {
     }
 
     private func cachedScriptFilter(_ match: WorkflowMatch) -> ScriptFilterCacheHit? {
-        guard let cached = scriptFilterCache[Self.cacheKey(match)] else { return nil }
+        let key = Self.cacheKey(match)
+        guard let cached = scriptFilterCache[key] else { return nil }
         let age = clock.now().timeIntervalSince(cached.date)
         if age < cached.seconds {
             return .fresh(rows: cached.rows, result: cached.result)
@@ -528,24 +529,18 @@ final class WorkflowCoordinator {
         if cached.looseReload {
             return .stale(rows: cached.rows, result: cached.result)
         }
+        scriptFilterCache[key] = nil
         return nil
     }
 
     private func cache(_ rows: [SearchResult], for match: WorkflowMatch, result: WorkflowScriptFilterResult?) {
         let key = Self.cacheKey(match)
-        let seconds: Double
-        let loose: Bool
-        if let cache = result?.cache {
-            guard cache.seconds > 0 else {
-                scriptFilterCache[key] = nil
-                return
-            }
-            seconds = cache.seconds
-            loose = cache.looseReload
-        } else {
-            seconds = 8
-            loose = false
+        guard let cache = result?.cache, cache.seconds > 0 else {
+            scriptFilterCache[key] = nil
+            return
         }
+        let seconds = cache.seconds
+        let loose = cache.looseReload
         scriptFilterCache[key] = ScriptFilterCacheBox(date: clock.now(), rows: rows, result: result, seconds: seconds, looseReload: loose)
         if scriptFilterCache.count > 40 {
             let trimmed = scriptFilterCache.sorted { $0.value.date > $1.value.date }.prefix(24)

@@ -92,6 +92,7 @@ jobs:
           fi
           p12="$RUNNER_TEMP/jfred-codesign.p12"
           printf '%s' "$JFRED_CODESIGN_P12_BASE64" | base64 --decode > "$p12"
+          chmod 600 "$p12"
           echo "JFRED_CODESIGN_P12=$p12" >> "$GITHUB_ENV"
           echo "JFRED_CODESIGN_PASSWORD=$JFRED_CODESIGN_PASSWORD" >> "$GITHUB_ENV"
           echo "JFRED_CODESIGN_REQUIRED=1" >> "$GITHUB_ENV"
@@ -99,6 +100,10 @@ jobs:
       - name: Build DMG
         if: steps.version.outputs.skip != 'true'
         run: ./scripts/package-dmg.sh --ci
+
+      - name: Remove temporary signing certificate
+        if: always()
+        run: rm -f "$RUNNER_TEMP/jfred-codesign.p12"
 
       - name: Tag and publish GitHub Release
         if: steps.version.outputs.skip != 'true'
@@ -108,9 +113,9 @@ jobs:
           set -euo pipefail
           tag="${{ steps.version.outputs.tag }}"
           prev="${{ steps.version.outputs.prev }}"
-          dmg="$(ls dist/Jfred-*.dmg)"
-          notes="${RUNNER_TEMP}/release-notes.md"
           ver="${{ steps.version.outputs.ver }}"
+          dmg="dist/Jfred-${ver}-$(uname -m).dmg"
+          notes="${RUNNER_TEMP}/release-notes.md"
           if python3 ./scripts/changelog-notes.py "$ver" > "$notes"; then
             if [ -n "$prev" ]; then
               printf '\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' "$GITHUB_REPOSITORY" "$prev" "$tag" >> "$notes"

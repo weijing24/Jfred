@@ -5,8 +5,7 @@ swift build -c release
 bin_dir="$(swift build -c release --show-bin-path)"
 APP="build/Jfred.app"
 if [ -e "$APP" ]; then
-  mkdir -p /tmp/grok
-  mv "$APP" "/tmp/grok/$(basename "$APP").$(date +%Y%m%d%H%M%S)"
+  rm -rf "$APP"
 fi
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$bin_dir/Jfred" "$APP/Contents/MacOS/Jfred"
@@ -15,7 +14,8 @@ if [ -f Resources/Jfred.sdef ]; then
   cp Resources/Jfred.sdef "$APP/Contents/Resources/Jfred.sdef"
 fi
 if [ -f Resources/AppIcon.png ]; then
-  ICONSET="$(mktemp -d)/AppIcon.iconset"
+  ICON_TMP="$(mktemp -d)"
+  ICONSET="$ICON_TMP/AppIcon.iconset"
   mkdir -p "$ICONSET"
   sips -z 16 16 Resources/AppIcon.png --out "$ICONSET/icon_16x16.png" >/dev/null
   sips -z 32 32 Resources/AppIcon.png --out "$ICONSET/icon_16x16@2x.png" >/dev/null
@@ -29,8 +29,7 @@ if [ -f Resources/AppIcon.png ]; then
   sips -z 1024 1024 Resources/AppIcon.png --out "$ICONSET/icon_512x512@2x.png" >/dev/null
   iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
   cp Resources/AppIcon.png "$APP/Contents/Resources/AppIcon.png"
-  mkdir -p /tmp/grok
-  mv "$(dirname "$ICONSET")" "/tmp/grok/AppIcon.iconset.$(date +%Y%m%d%H%M%S)"
+  rm -rf "$ICON_TMP"
 fi
 if command -v codesign >/dev/null; then
   ./scripts/codesign-app.sh "$APP"

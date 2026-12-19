@@ -53,9 +53,7 @@ struct ClipboardPreviewPane: View {
         if !title.isEmpty {
             HStack(spacing: 6) {
                 if let path = preview.headerIconPath, !path.isEmpty {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: path))
-                        .resizable()
-                        .interpolation(.high)
+                    AppIcon(path: path, side: 16)
                         .frame(width: 16, height: 16)
                 }
                 Text(title)
@@ -83,9 +81,7 @@ struct ClipboardPreviewPane: View {
             .scrollIndicators(.visible)
         } else if let path = preview.headerIconPath, !path.isEmpty {
             VStack(spacing: 10) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: path))
-                    .resizable()
-                    .interpolation(.high)
+                AppIcon(path: path, side: 96)
                     .frame(width: 96, height: 96)
                 Text(preview.headerTitle)
                     .font(.system(size: 13, weight: .medium))

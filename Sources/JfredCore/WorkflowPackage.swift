@@ -58,10 +58,12 @@ public enum WorkflowPackage: Sendable {
         guard members.count <= 20_000 else { return .failure(.tooManyMembers) }
         for member in members {
             let name = String(member)
-            if name.hasPrefix("/") || name.split(separator: "/").contains("..") {
+            if name.isEmpty || name.hasPrefix("/") || name.hasPrefix("\\") || name.contains("\\") || name.split(separator: "/").contains("..") {
                 return .failure(.unsafePath)
             }
         }
+        guard let hasSymlink = archiveContainsSymlink(url) else { return .failure(.unreadableArchive) }
+        if hasSymlink { return .failure(.unsafePath) }
 
         try? fm.removeItem(at: destination)
         do {
@@ -73,11 +75,17 @@ public enum WorkflowPackage: Sendable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
         process.arguments = ["-x", "-k", url.path, destination.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
         do { try process.run() } catch { return .failure(.extractFailed) }
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             try? fm.removeItem(at: destination)
             return .failure(.extractFailed)
+        }
+        if treeContainsSymlink(destination) {
+            try? fm.removeItem(at: destination)
+            return .failure(.unsafePath)
         }
 
         guard let infoURL = locateInfoPlist(in: destination) else {
@@ -128,6 +136,8 @@ public enum WorkflowPackage: Sendable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
         process.arguments = ["-c", "-k", "--norsrc", staging.path, destination.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
         do {
             try process.run()
         } catch {
@@ -153,8 +163,6 @@ public enum WorkflowPackage: Sendable {
             let dest = staging.appendingPathComponent(relative)
             let values = try item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             if values.isSymbolicLink == true {
-                try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try fm.copyItem(at: item, to: dest)
                 enumerator.skipDescendants()
                 continue
             }
@@ -266,9 +274,24 @@ public enum WorkflowPackage: Sendable {
     }
 
     private static func archiveMembers(_ url: URL) -> [Substring]? {
+        guard let text = unzipOutput(["-Z1", url.path]) else { return nil }
+        return text.split(separator: "\n", omittingEmptySubsequences: true)
+    }
+
+    private static func archiveContainsSymlink(_ url: URL) -> Bool? {
+        guard let text = unzipOutput(["-Z", url.path]) else { return nil }
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.drop { $0 == " " || $0 == "\t" }
+            let mode = trimmed.prefix { !$0.isWhitespace }
+            if mode.count >= 10, mode.first == "l" { return true }
+        }
+        return false
+    }
+
+    private static func unzipOutput(_ arguments: [String]) -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
-        process.arguments = ["-Z1", url.path]
+        process.arguments = arguments
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
@@ -276,7 +299,24 @@ public enum WorkflowPackage: Sendable {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0, let text = String(data: data, encoding: .utf8) else { return nil }
-        return text.split(separator: "\n", omittingEmptySubsequences: true)
+        return text
+    }
+
+    private static func treeContainsSymlink(_ root: URL) -> Bool {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey], options: []) else {
+            return true
+        }
+        while let item = enumerator.nextObject() as? URL {
+            guard let values = try? item.resourceValues(forKeys: [.isSymbolicLinkKey]) else {
+                return true
+            }
+            if values.isSymbolicLink == true {
+                enumerator.skipDescendants()
+                return true
+            }
+        }
+        return false
     }
 
     private static func locateInfoPlist(in destination: URL) -> URL? {

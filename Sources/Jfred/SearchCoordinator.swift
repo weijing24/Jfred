@@ -136,12 +136,22 @@ final class SearchCoordinator {
             return
         }
 
-        if let browser = fileBrowserResults(raw) {
+        if FileBrowser.isPathQuery(raw) {
             syncWorkflows?([], typingCadence.delay)
-            builtin = browser
-            builtinReady = true
-            publish(browser, query: raw)
+            searching = true
             onRefreshSearching?()
+            searchTask = Task { [weak self] in
+                let entries = await Task.detached(priority: .userInitiated) {
+                    FileBrowser.entries(for: raw) ?? []
+                }.value
+                guard let self, !Task.isCancelled, token == self.generation else { return }
+                let browser = Self.fileBrowserRows(entries)
+                self.builtin = browser
+                self.builtinReady = true
+                self.searching = false
+                self.publish(browser, query: raw)
+                self.onRefreshSearching?()
+            }
             return
         }
         if host.searchTransient != nil {
@@ -225,10 +235,12 @@ final class SearchCoordinator {
     }
 
     /// Selection counts and per-query weights. Items that skip knowledge write nothing.
-    func recordCommit(_ item: SearchResult, query: String, latch: Bool) {
-        guard let host else { return }
-        if item.skipsKnowledge { return }
-        if item.kind == "workflow", WorkflowRunPayload.decode(item.payload)?.item?.skipsKnowledge == true { return }
+    /// Returns true when the local SQLite store persisted the commit directly.
+    @discardableResult
+    func recordCommit(_ item: SearchResult, query: String, latch: Bool) -> Bool {
+        guard let host else { return false }
+        if item.skipsKnowledge { return true }
+        if item.kind == "workflow", WorkflowRunPayload.decode(item.payload)?.item?.skipsKnowledge == true { return true }
         let folded = fold(query)
         if latch, !folded.isEmpty {
             host.searchKnowledgeLatch(folded, itemID: item.id)
@@ -237,26 +249,31 @@ final class SearchCoordinator {
         stat.count += 1
         stat.lastSelected = Date()
         host.searchSetSelection(item.id, stat)
+        var weight: SelectionStat?
         if !folded.isEmpty {
-            var weight = host.searchQueryWeight(folded, item.id) ?? SelectionStat(count: 0, lastSelected: stat.lastSelected)
-            weight.count += 1
-            weight.lastSelected = stat.lastSelected
-            host.searchSetQueryWeight(folded, item.id, weight)
-            if let store = try? LocalSQLiteStore(directory: knowledgeDirectory()) {
-                store.recordSelection(itemID: item.id, stat: stat)
-                store.recordQueryWeight(query: folded, itemID: item.id, stat: weight)
-            }
-        } else if let store = try? LocalSQLiteStore(directory: knowledgeDirectory()) {
-            store.recordSelection(itemID: item.id, stat: stat)
+            var nextWeight = host.searchQueryWeight(folded, item.id) ?? SelectionStat(count: 0, lastSelected: stat.lastSelected)
+            nextWeight.count += 1
+            nextWeight.lastSelected = stat.lastSelected
+            host.searchSetQueryWeight(folded, item.id, nextWeight)
+            weight = nextWeight
         }
+        guard let store = LocalStorePool.shared.store(at: knowledgeDirectory()) else { return false }
+        var ok = store.recordSelection(itemID: item.id, stat: stat)
+        if latch, !folded.isEmpty {
+            ok = store.setKnowledge(key: folded, value: item.id) && ok
+        }
+        if let weight, !folded.isEmpty {
+            ok = store.recordQueryWeight(query: folded, itemID: item.id, stat: weight) && ok
+        }
+        return ok
     }
 
     func loadQueryWeights() -> [String: [String: SelectionStat]] {
-        (try? LocalSQLiteStore(directory: knowledgeDirectory()))?.loadQueryWeights() ?? [:]
+        LocalStorePool.shared.store(at: knowledgeDirectory())?.loadQueryWeights() ?? [:]
     }
 
     func clearKnowledgeStore() {
-        guard let store = try? LocalSQLiteStore(directory: knowledgeDirectory()) else { return }
+        guard let store = LocalStorePool.shared.store(at: knowledgeDirectory()) else { return }
         store.replaceKnowledge([:])
         store.replaceSelections([:])
         store.clearQueryWeights()
@@ -277,9 +294,16 @@ final class SearchCoordinator {
             }
             guard let self, !Task.isCancelled, token == self.generation else { return }
             var working = context
+            if working.preferences.dictionaryEnabled,
+               working.preferences.dictionarySpellEnabled,
+               let word = argument(of: working.preferences.dictionarySpellKeyword, in: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+               !word.isEmpty {
+                working.spellSuggestions = DictionaryLookup.spell(word)
+                guard !Task.isCancelled, token == self.generation else { return }
+            }
             var rows = await evaluator.evaluate(query: raw, context: working)
             if Task.isCancelled || token != self.generation { return }
-            if let word = Search.wantsDefinition(raw: raw), context.preferences.dictionaryEnabled {
+            if let word = Search.wantsDefinition(raw: raw, preferences: working.preferences), !word.isEmpty {
                 let definition = await Task.detached { DictionaryLookup.define(word) }.value
                 guard !Task.isCancelled, token == self.generation, let definition else {
                     self.finishText(rows, raw: raw, token: token)
@@ -323,14 +347,8 @@ final class SearchCoordinator {
     }
 
     private func snapshot(host: some SearchHost, raw: String, files: [FileHit]) -> SearchContext {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        var spell: [String] = []
-        let prefs = host.searchPreferences
-        if prefs.dictionaryEnabled, prefs.dictionarySpellEnabled,
-           let word = argument(of: prefs.dictionarySpellKeyword, in: trimmed), !word.isEmpty {
-            spell = DictionaryLookup.spell(word)
-        }
-        return host.makeSearchContext(files: files, definition: nil, spellSuggestions: spell)
+        _ = raw
+        return host.makeSearchContext(files: files, definition: nil, spellSuggestions: [])
     }
 
     private func publish(_ rows: [SearchResult], query: String) {
@@ -351,9 +369,8 @@ final class SearchCoordinator {
         })
     }
 
-    private func fileBrowserResults(_ raw: String) -> [SearchResult]? {
-        guard let entries = FileBrowser.entries(for: raw) else { return nil }
-        return entries.map { entry in
+    private static func fileBrowserRows(_ entries: [FileBrowser.Entry]) -> [SearchResult] {
+        entries.map { entry in
             SearchResult(
                 id: "browse:\(entry.path)",
                 title: entry.name,

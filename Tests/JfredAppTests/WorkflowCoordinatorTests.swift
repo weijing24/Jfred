@@ -158,6 +158,36 @@ struct WorkflowCoordinatorTests {
         await Task.yield()
         #expect(!host.rows.contains { $0.title == "late.txt" })
     }
+
+    @Test func scriptFilterDoesNotCacheWithoutExplicitCacheConfig() async {
+        let runner = ScriptRunner()
+        await runner.setMode(.plain)
+        let host = WorkflowHostDouble()
+        let coordinator = WorkflowCoordinator(runner: runner, spotlight: IdleSpotlight(), clock: immediateClock())
+        coordinator.host = host
+        host.attach(coordinator)
+        let match = scriptMatch("live")
+
+        coordinator.sync([match], automaticDelay: 0)
+        await waitUntil { host.rows.contains { $0.title == "Live" } }
+        coordinator.stop()
+        coordinator.sync([match], automaticDelay: 0)
+        await poll { await runner.argumentCount() == 2 }
+        #expect(await runner.arguments == ["live", "live"])
+
+        let cachedRunner = ScriptRunner()
+        await cachedRunner.setMode(.cached(seconds: 30))
+        let cachedHost = WorkflowHostDouble()
+        let cachedCoordinator = WorkflowCoordinator(runner: cachedRunner, spotlight: IdleSpotlight(), clock: immediateClock())
+        cachedCoordinator.host = cachedHost
+        cachedHost.attach(cachedCoordinator)
+        cachedCoordinator.sync([match], automaticDelay: 0)
+        await waitUntil { cachedHost.rows.contains { $0.title == "Live" } }
+        cachedCoordinator.stop()
+        cachedCoordinator.sync([match], automaticDelay: 0)
+        await waitUntil { cachedHost.rows.contains { $0.title == "Live" } }
+        #expect(await cachedRunner.arguments == ["live"])
+    }
 }
 
 @MainActor
@@ -191,6 +221,7 @@ private enum ScriptMode: Sendable {
     case rerunOnce
     case skipRow
     case plain
+    case cached(seconds: Double)
 }
 
 private actor ScriptRunner: ScriptFilterRunning {
@@ -235,6 +266,11 @@ private actor ScriptRunner: ScriptFilterRunning {
             ])
         case .plain:
             return WorkflowScriptFilterResult(items: [WorkflowItem(uid: argument, title: titled(argument))])
+        case .cached(let seconds):
+            return WorkflowScriptFilterResult(
+                items: [WorkflowItem(uid: argument, title: titled(argument))],
+                cache: WorkflowScriptFilterCache(seconds: seconds, looseReload: false)
+            )
         }
     }
 
