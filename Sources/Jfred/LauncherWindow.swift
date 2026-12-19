@@ -57,7 +57,7 @@ final class LauncherController {
         panel.isFloatingPanel = true
         panel.backgroundColor = .clear
         panel.isOpaque = false
-        panel.hasShadow = false
+        panel.hasShadow = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.hidesOnDeactivate = false
         // Ordering the panel on or off must not slide it in from the last frame.
@@ -139,6 +139,11 @@ final class LauncherController {
             panel.setFrame(frame, display: true, animate: false)
         }
         panel.makeKey()
+        panel.invalidateShadow()
+    }
+
+    func invalidateShadow() {
+        panel?.invalidateShadow()
     }
 
     func cancelPanelDrag() {
@@ -169,12 +174,14 @@ final class LauncherController {
                 panel.animator().setFrame(frame, display: true)
             } completionHandler: { [weak self] in
                 MainActor.assumeIsolated {
-                    guard self?.layoutToken == token else { return }
+                    guard let self, self.layoutToken == token else { return }
+                    self.panel?.invalidateShadow()
                 }
             }
             return
         }
         panel.setFrame(frame, display: true, animate: false)
+        panel.invalidateShadow()
     }
 
     private func panelFrame(for panel: NSPanel) -> NSRect {
@@ -778,7 +785,13 @@ struct LauncherRoot: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .jfredLauncherSurface(theme: theme)
+        .jfredLauncherSurface(theme: theme, shadow: false)
+        .onChange(of: model.preferences.themeID) { _, _ in
+            model.launcher?.invalidateShadow()
+        }
+        .onChange(of: theme.radius) { _, _ in
+            model.launcher?.invalidateShadow()
+        }
         .onChange(of: model.query) { _, _ in
             model.closeActions()
             model.scheduleSearch()

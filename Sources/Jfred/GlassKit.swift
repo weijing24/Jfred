@@ -30,17 +30,24 @@ extension View {
 
     /// Launcher chrome: glass on macOS 26+ when the theme asks for it,
     /// otherwise the theme's existing material or flat fill.
+    /// Pass `shadow: false` when hosted directly inside a borderless window
+    /// that provides its own native window shadow (`hasShadow = true`), so a
+    /// SwiftUI shadow is not clipped against the rectangular window bounds.
     @ViewBuilder
-    func jfredLauncherSurface(theme: LauncherTheme) -> some View {
+    func jfredLauncherSurface(theme: LauncherTheme, shadow: Bool = true) -> some View {
         let shape = RoundedRectangle(cornerRadius: theme.radius, style: .continuous)
         if #available(macOS 26.0, *), theme.usesGlass {
-            self
+            let surface = self
                 .background(theme.background.opacity(0.42), in: shape)
                 .glassEffect(.regular.tint(theme.background.opacity(0.32)), in: shape)
                 .overlay(shape.strokeBorder(theme.border, lineWidth: 0.6))
-                .shadow(color: .black.opacity(0.22), radius: 32, y: 14)
+            if shadow {
+                surface.shadow(color: .black.opacity(0.22), radius: 32, y: 14)
+            } else {
+                surface
+            }
         } else {
-            self
+            let surface = self
                 .background {
                     shape
                         .fill(theme.background)
@@ -52,7 +59,11 @@ extension View {
                 }
                 .clipShape(shape)
                 .overlay(shape.strokeBorder(theme.border, lineWidth: 0.7))
-                .shadow(color: .black.opacity(0.26), radius: 24, y: 12)
+            if shadow {
+                surface.shadow(color: .black.opacity(0.26), radius: 24, y: 12)
+            } else {
+                surface
+            }
         }
     }
 
