@@ -20,7 +20,7 @@ struct SettingsTabBar: View {
                         .frame(height: 23)
                         .background(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(selection == tab ? Color.white : Color.clear)
+                                .fill(selection == tab ? JfredColor.tabSelected : Color.clear)
                         )
                 }
                 .buttonStyle(.plain)
@@ -30,11 +30,11 @@ struct SettingsTabBar: View {
         .fixedSize()
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(hex: 0xE2E1E0).opacity(0.9))
+                .fill(JfredColor.tabTrack)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.black.opacity(0.08), lineWidth: 1)
+                .stroke(JfredColor.cardStroke, lineWidth: 1)
         )
     }
 }
@@ -47,7 +47,7 @@ struct SettingsCard<Content: View>: View {
         let shape = RoundedRectangle(cornerRadius: JfredMetrics.cardRadius, style: .continuous)
         content()
             .background(.regularMaterial, in: shape)
-            .overlay(shape.stroke(Color.black.opacity(0.08), lineWidth: 1))
+            .overlay(shape.stroke(JfredColor.cardStroke, lineWidth: 1))
     }
 }
 
@@ -60,11 +60,11 @@ struct SettingsPanel<Content: View>: View {
             .padding(12)
             .background(
                 RoundedRectangle(cornerRadius: JfredMetrics.cardRadius, style: .continuous)
-                    .fill(Color(hex: 0xF2F2F2).opacity(0.86))
+                    .fill(JfredColor.panelFill)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: JfredMetrics.cardRadius, style: .continuous)
-                    .stroke(Color.black.opacity(0.06), lineWidth: 1)
+                    .stroke(JfredColor.subtleLine, lineWidth: 1)
             )
     }
 }
@@ -79,7 +79,7 @@ struct SettingsFilterField: View {
         HStack(spacing: 5) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12))
-                .foregroundStyle(Color(hex: 0x7A7A7A))
+                .foregroundStyle(JfredColor.filterIcon)
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
@@ -87,11 +87,11 @@ struct SettingsFilterField: View {
         .padding(.horizontal, 9)
         .frame(width: width, height: 28)
         .background(
-            RoundedRectangle(cornerRadius: JfredMetrics.controlRadius, style: .continuous).fill(Color.white)
+            RoundedRectangle(cornerRadius: JfredMetrics.controlRadius, style: .continuous).fill(JfredColor.fieldFill)
         )
         .overlay(
             RoundedRectangle(cornerRadius: JfredMetrics.controlRadius, style: .continuous)
-                .stroke(Color.black.opacity(0.10), lineWidth: 1)
+                .stroke(JfredColor.line, lineWidth: 1)
         )
     }
 }
@@ -162,7 +162,7 @@ struct PageHeaderBand: View {
                 Button(action: help) {
                     Image(systemName: "questionmark.circle.fill")
                         .font(.system(size: 21))
-                        .foregroundStyle(Color(hex: 0x8A8A8A))
+                        .foregroundStyle(JfredColor.muted)
                 }
                 .buttonStyle(.plain)
                 .help("Open help for this page")
@@ -173,7 +173,7 @@ struct PageHeaderBand: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.ultraThinMaterial)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.black.opacity(0.08)).frame(height: 1)
+            Rectangle().fill(JfredColor.cardStroke).frame(height: 1)
         }
     }
 }
@@ -220,10 +220,10 @@ struct HotkeyRecorder: View {
                 }
                 .frame(width: 180, height: 26)
                 .padding(.horizontal, 8)
-                .background(RoundedRectangle(cornerRadius: 5).fill(Color.white))
+                .background(RoundedRectangle(cornerRadius: 5).fill(JfredColor.fieldFill))
                 .overlay(
                     RoundedRectangle(cornerRadius: 5)
-                        .stroke(focused ? Color(nsColor: .keyboardFocusIndicatorColor) : Color.black.opacity(0.12), lineWidth: focused ? 2 : 1)
+                        .stroke(focused ? Color(nsColor: .keyboardFocusIndicatorColor) : JfredColor.fieldStroke, lineWidth: focused ? 2 : 1)
                 )
                 Button("Reset") { onSet(reset) }
                 if !warning.isEmpty {
@@ -252,7 +252,7 @@ struct FormPanel<Content: View>: View {
         content()
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(shape.fill(Color.white.opacity(0.92)))
-            .overlay(shape.stroke(Color.black.opacity(0.06), lineWidth: 1))
+            .background(shape.fill(JfredColor.cardFill))
+            .overlay(shape.stroke(JfredColor.subtleLine, lineWidth: 1))
     }
 }

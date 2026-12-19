@@ -18,8 +18,31 @@ enum PreferencesSnapshot {
     }
 
     @MainActor
+    private static func preferencesAreDark(_ model: AppModel) -> Bool {
+        WorkflowAppearance.isDark(
+            themeID: model.preferences.themeID,
+            customThemes: model.preferences.customThemes,
+            systemIsDark: WorkflowSystemAppearance.currentIsDark()
+        )
+    }
+
+    @MainActor
     static func render(model: AppModel, directory: URL) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let env = ProcessInfo.processInfo.environment
+        if let themeID = env["JFRED_SNAPSHOT_THEME"], !themeID.isEmpty {
+            model.preferences.themeID = themeID
+        }
+        let requestedSections: [PrefSection] = {
+            if let raw = env["JFRED_SNAPSHOT_SECTIONS"], !raw.isEmpty {
+                let parsed = raw
+                    .split(separator: ",")
+                    .compactMap { PrefSection(rawValue: $0.trimmingCharacters(in: .whitespaces)) }
+                if !parsed.isEmpty { return parsed }
+            }
+            return [PrefSection(rawValue: PreferencesSidebar.defaultSelection) ?? .general, .update]
+        }()
 
         let window = NSWindow(
             contentRect: NSRect(x: -12_000, y: -12_000, width: 1180, height: 766),
@@ -33,7 +56,10 @@ enum PreferencesSnapshot {
         window.titlebarAppearsTransparent = true
         window.toolbarStyle = .unified
         window.titlebarSeparatorStyle = .none
-        window.backgroundColor = NSColor(JfredColor.canvas)
+        let isDark = preferencesAreDark(model)
+        let canvas = JfredColor.canvasNS(dark: isDark)
+        window.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        window.backgroundColor = canvas
         window.isOpaque = true
         window.isRestorable = false
         window.animationBehavior = .none
@@ -46,7 +72,7 @@ enum PreferencesSnapshot {
                 .frame(width: 1180, height: 766)
         )
         host.wantsLayer = true
-        host.layer?.backgroundColor = NSColor(JfredColor.canvas).cgColor
+        host.layer?.backgroundColor = canvas.cgColor
         window.contentView = host
         window.setContentSize(NSSize(width: 1180, height: 766))
         window.orderBack(nil)
@@ -54,13 +80,12 @@ enum PreferencesSnapshot {
         host.layoutSubtreeIfNeeded()
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
 
-        model.section = PrefSection(rawValue: PreferencesSidebar.defaultSelection) ?? .general
-        try capture(window, to: directory.appendingPathComponent("prefs-general.png"))
-
-        model.section = .update
-        host.layoutSubtreeIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-        try capture(window, to: directory.appendingPathComponent("prefs-update.png"))
+        for section in requestedSections {
+            model.section = section
+            host.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            try capture(window, to: directory.appendingPathComponent("prefs-\(section.rawValue).png"))
+        }
 
         window.orderOut(nil)
         window.close()
@@ -80,9 +105,10 @@ enum PreferencesSnapshot {
               let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else {
             throw Failure.captureFailed(url.lastPathComponent)
         }
+        let isDark = window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        NSColor(JfredColor.canvas).setFill()
+        JfredColor.canvasNS(dark: isDark).setFill()
         bounds.fill()
         NSGraphicsContext.restoreGraphicsState()
         view.cacheDisplay(in: bounds, to: rep)

@@ -15,19 +15,16 @@ struct PreferencesShell: View {
         )
     }
 
-    /// Dark chrome is limited to the Workflows section so the other panes stay light.
-    private var workflowChromeIsDark: Bool {
-        model.section == .workflows && workflowIsDark
-    }
+    private var preferencesIsDark: Bool { workflowIsDark }
 
     var body: some View {
         HStack(spacing: 0) {
-            IconRail(model: model, workflowDark: workflowChromeIsDark)
+            IconRail(model: model, isDark: preferencesIsDark)
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .modifier(PreferencesWindowFill(dark: workflowChromeIsDark))
-        .preferredColorScheme(workflowChromeIsDark ? .dark : .light)
+        .jfredWindowFill()
+        .preferredColorScheme(preferencesIsDark ? .dark : .light)
         .environment(\.workflowPalette, WorkflowPalette(isDark: workflowIsDark))
         .background(WindowReader { window in
             preferencesWindow = window
@@ -75,7 +72,8 @@ struct PreferencesShell: View {
     }
 
     private func applyWindowBackground(_ window: NSWindow) {
-        window.backgroundColor = NSColor(workflowChromeIsDark ? Color(hex: 0x1D1D1F) : JfredColor.canvas)
+        window.appearance = NSAppearance(named: preferencesIsDark ? .darkAqua : .aqua)
+        window.backgroundColor = JfredColor.canvasNS(dark: preferencesIsDark)
     }
 
     private static var searchFieldWidth: CGFloat {
@@ -101,21 +99,29 @@ struct PreferencesShell: View {
     }
 }
 
-private struct PreferencesWindowFill: ViewModifier {
-    var dark: Bool
+struct PreferencesSheetChrome: ViewModifier {
+    @Environment(\.workflowPalette) private var palette
 
     func body(content: Content) -> some View {
-        if dark {
-            content.background(Color(hex: 0x1D1D1F))
+        if palette.isDark {
+            content
+                .preferredColorScheme(.dark)
+                .background(JfredColor.sheetFill)
         } else {
-            content.jfredWindowFill()
+            content.preferredColorScheme(.light)
         }
+    }
+}
+
+extension View {
+    func preferencesSheetChrome() -> some View {
+        modifier(PreferencesSheetChrome())
     }
 }
 
 struct IconRail: View {
     var model: AppModel
-    var workflowDark: Bool = false
+    var isDark: Bool = false
     private var top: [PrefSection] {
         PreferencesSidebar.topIDs.compactMap(PrefSection.init(rawValue:))
     }
@@ -149,10 +155,10 @@ struct IconRail: View {
     }
 
     @ViewBuilder private var railChrome: some View {
-        if workflowDark {
-            Color(hex: 0x252529)
+        if isDark {
+            JfredColor.prefsRail
                 .overlay(alignment: .trailing) {
-                    Rectangle().fill(Color.white.opacity(0.07)).frame(width: 1)
+                    Rectangle().fill(JfredColor.railDivider).frame(width: 1)
                 }
         } else {
             Color.clear.jfredSystemSidebar()
@@ -208,14 +214,14 @@ struct IconRail: View {
     }
 
     private func railForeground(selected: Bool) -> Color {
-        if workflowDark {
+        if isDark {
             return selected ? Color.white : Color(hex: 0xA1A1A6)
         }
         return selected ? Color.accentColor : JfredColor.ink
     }
 
     private func railFill(selected: Bool) -> Color {
-        if workflowDark {
+        if isDark {
             return selected ? Color.white.opacity(0.12) : Color.clear
         }
         return selected ? Color.accentColor.opacity(0.14) : Color.clear
@@ -257,7 +263,7 @@ struct GeneralPane: View {
             HStack {
                 Text(AppRelease.version)
                     .font(.system(size: 11))
-                    .foregroundStyle(Color(hex: 0x8A8A8A))
+                    .foregroundStyle(JfredColor.muted)
                 Spacer()
             }
             .padding(.horizontal, 24)
@@ -298,7 +304,7 @@ struct GeneralPane: View {
                     }
                     .frame(width: 280, height: 26)
                     .padding(.horizontal, 8)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.white))
+                    .background(RoundedRectangle(cornerRadius: 6).fill(JfredColor.fieldFill))
                     .overlay(
                         RoundedRectangle(cornerRadius: 6)
                             .stroke(model.hotkeyFieldFocused ? Color(nsColor: .keyboardFocusIndicatorColor) : JfredColor.line, lineWidth: model.hotkeyFieldFocused ? 2 : 1)

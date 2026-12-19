@@ -29,8 +29,8 @@ extension FeaturesPane {
                         .font(.system(size: 11, design: .monospaced))
                         .frame(width: 420, height: 120)
                         .padding(4)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(Color.white))
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.black.opacity(0.12)))
+                        .background(RoundedRectangle(cornerRadius: 5).fill(JfredColor.fieldFill))
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(JfredColor.fieldStroke))
                 }
                 SettingsNote("Enter the AppleScript you would like to use for all Jfred terminal actions.")
             }

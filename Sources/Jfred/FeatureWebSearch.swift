@@ -61,7 +61,7 @@ extension FeaturesPane {
                 .foregroundStyle(JfredColor.sub)
                 .padding(.horizontal, 6)
                 .frame(height: 26)
-                .background(Color(hex: 0xF4F4F4))
+                .background(JfredColor.tableHeader)
                 Divider()
                 ScrollView {
                     LazyVStack(spacing: 0) {
@@ -101,7 +101,7 @@ extension FeaturesPane {
         }
         .padding(.horizontal, 6)
         .frame(height: 26)
-        .background(model.selectedWebSearchID == search.id ? Color.accentColor.opacity(0.10) : Color.clear)
+        .background(model.selectedWebSearchID == search.id ? JfredColor.rowHighlight : Color.clear)
         .contentShape(Rectangle())
         .onTapGesture { model.selectedWebSearchID = search.id }
     }

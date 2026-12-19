@@ -76,7 +76,7 @@ extension FeaturesPane {
                             .frame(height: 22)
                             .background(
                                 model.selectedScopePath == path
-                                    ? Color.accentColor.opacity(0.12)
+                                    ? JfredColor.rowHighlightMid
                                     : Color.clear
                             )
                         }
@@ -86,10 +86,10 @@ extension FeaturesPane {
                 }
                 .padding(4)
             }
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.white))
+            .background(RoundedRectangle(cornerRadius: 6).fill(JfredColor.fieldFill))
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
-                    .stroke(Color.black.opacity(0.10), lineWidth: 1)
+                    .stroke(JfredColor.line, lineWidth: 1)
             )
             .frame(height: 280)
 

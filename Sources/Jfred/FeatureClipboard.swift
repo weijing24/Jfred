@@ -164,8 +164,8 @@ extension FeaturesPane {
         }
         .padding(10)
         .frame(width: 186, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(hex: 0xE2E2E2)))
-        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Color.black.opacity(0.08)))
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(JfredColor.chipFill))
+        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(JfredColor.cardStroke))
     }
 
 }

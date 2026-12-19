@@ -13,8 +13,8 @@ extension FeaturesPane {
                             .foregroundStyle(JfredColor.hotkey)
                             .frame(width: 200, height: 26, alignment: .leading)
                             .padding(.horizontal, 8)
-                            .background(RoundedRectangle(cornerRadius: 5).fill(Color.white))
-                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.black.opacity(0.12)))
+                            .background(RoundedRectangle(cornerRadius: 5).fill(JfredColor.fieldFill))
+                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(JfredColor.fieldStroke))
                     }
                     SettingsLabeled(title: "Snippet Keyword:") {
                         Toggle("", isOn: model.bindPref(\.snippetsEnabled))
@@ -52,8 +52,8 @@ extension FeaturesPane {
                 }
                 .padding(14)
                 .frame(width: 300, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Color(hex: 0xF2F2F2)))
-                .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.black.opacity(0.07)))
+                .background(RoundedRectangle(cornerRadius: 7).fill(JfredColor.wellFill))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(JfredColor.wellStroke))
             }
             HStack(alignment: .top, spacing: 10) {
                 snippetCollectionsCard
@@ -74,7 +74,7 @@ extension FeaturesPane {
                             .foregroundStyle(JfredColor.sub)
                             .padding(.horizontal, 6)
                             .frame(height: 26)
-                            .background(Color(hex: 0xF4F4F4))
+                            .background(JfredColor.tableHeader)
                             Divider()
                             ScrollView {
                                 LazyVStack(spacing: 0) {
@@ -134,6 +134,7 @@ extension FeaturesPane {
         }
         .padding(20)
         .frame(width: 680)
+        .preferencesSheetChrome()
     }
 
     var snippetCollections: [String] {
@@ -185,7 +186,7 @@ extension FeaturesPane {
             }
             .padding(.horizontal, 8)
             .frame(height: 26)
-            .background(model.snippetCollectionFilter == key ? Color.accentColor.opacity(0.12) : Color.clear)
+            .background(model.snippetCollectionFilter == key ? JfredColor.rowHighlightMid : Color.clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -214,7 +215,7 @@ extension FeaturesPane {
         .padding(.horizontal, 6)
         .frame(maxWidth: .infinity)
         .frame(height: 26)
-        .background(model.selectedSnippetID == snippet.id ? Color.accentColor.opacity(0.10) : Color.clear)
+        .background(model.selectedSnippetID == snippet.id ? JfredColor.rowHighlight : Color.clear)
         .contentShape(Rectangle())
         .onTapGesture { model.selectedSnippetID = snippet.id }
     }
@@ -243,7 +244,7 @@ extension FeaturesPane {
                     .font(.system(size: 11, weight: .semibold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.16)))
+                    .background(Capsule().fill(JfredColor.rowHighlightStrong))
             } else {
                 Text(selectedSnippet == nil ? "Select a snippet" : "Plain text")
                     .font(.system(size: 11))

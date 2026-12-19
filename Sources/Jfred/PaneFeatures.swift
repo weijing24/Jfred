@@ -75,7 +75,7 @@ struct FeaturesPane: View {
                         .foregroundStyle(JfredColor.ink)
                         .background(
                             RoundedRectangle(cornerRadius: JfredMetrics.controlRadius, style: .continuous)
-                                .fill(model.feature == feature ? Color.accentColor.opacity(0.14) : Color.clear)
+                                .fill(model.feature == feature ? JfredColor.listSelection : Color.clear)
                         )
                         .contentShape(Rectangle())
                     }
@@ -242,6 +242,7 @@ struct FeaturesPane: View {
         }
         .padding(20)
         .frame(width: 460)
+        .preferencesSheetChrome()
     }
 }
 

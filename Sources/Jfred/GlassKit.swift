@@ -24,7 +24,7 @@ extension View {
         } else {
             self
                 .background(.regularMaterial, in: shape)
-                .overlay(shape.stroke(Color.white.opacity(0.45), lineWidth: 0.8))
+                .overlay(shape.stroke(JfredColor.glassStroke, lineWidth: 0.8))
         }
     }
 
@@ -110,29 +110,33 @@ struct GlassButtons: ViewModifier {
 }
 
 /// A soft, low-contrast aurora used behind the preferences content so the
-/// glass surfaces have something to refract. Deliberately subtle.
+/// glass surfaces have something to refract. Dark mode stays a flat canvas.
 struct AuroraBackdrop: View {
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         ZStack {
             JfredColor.canvas
-            RadialGradient(
-                colors: [Color(hex: 0x8E2BB8).opacity(0.10), .clear],
-                center: .topLeading,
-                startRadius: 30,
-                endRadius: 760
-            )
-            RadialGradient(
-                colors: [Color(hex: 0x2E6BFF).opacity(0.09), .clear],
-                center: .bottomTrailing,
-                startRadius: 20,
-                endRadius: 820
-            )
-            RadialGradient(
-                colors: [Color(hex: 0x00B8A9).opacity(0.07), .clear],
-                center: .topTrailing,
-                startRadius: 10,
-                endRadius: 620
-            )
+            if colorScheme != .dark {
+                RadialGradient(
+                    colors: [Color(hex: 0x8E2BB8).opacity(0.10), .clear],
+                    center: .topLeading,
+                    startRadius: 30,
+                    endRadius: 760
+                )
+                RadialGradient(
+                    colors: [Color(hex: 0x2E6BFF).opacity(0.09), .clear],
+                    center: .bottomTrailing,
+                    startRadius: 20,
+                    endRadius: 820
+                )
+                RadialGradient(
+                    colors: [Color(hex: 0x00B8A9).opacity(0.07), .clear],
+                    center: .topTrailing,
+                    startRadius: 10,
+                    endRadius: 620
+                )
+            }
         }
         .allowsHitTesting(false)
     }

@@ -10,12 +10,66 @@ enum JfredColor {
     static let sidebarDeep = Color(hex: 0x2F104B)
     static let sidebarSelected = Color(hex: 0x3A1465)
     static let sidebarRowSelected = Color(hex: 0x583F70)
-    static let canvas = Color(hex: 0xF3F3F5)
-    static let prefsRail = Color(hex: 0xE8E8ED)
-    static let ink = Color(hex: 0x1D1D1F)
-    static let sub = Color(hex: 0x6E6E73)
-    static let hotkey = Color(hex: 0x8E2BB8)
-    static let line = Color.black.opacity(0.10)
+
+    static func canvasNS(dark: Bool) -> NSColor {
+        dark ? srgb(0x1D1D1F) : srgb(0xF3F3F5)
+    }
+
+    static let canvas = dynamic(light: Color(hex: 0xF3F3F5), dark: Color(hex: 0x1D1D1F))
+    static let prefsRail = dynamic(light: Color(hex: 0xE8E8ED), dark: Color(hex: 0x252529))
+    static let ink = dynamic(light: Color(hex: 0x1D1D1F), dark: Color(hex: 0xF2F2F4))
+    static let sub = dynamic(light: Color(hex: 0x6E6E73), dark: Color(hex: 0x98989F))
+    static let hotkey = dynamic(light: Color(hex: 0x8E2BB8), dark: Color(hex: 0xC77DFF))
+    static let line = dynamic(light: Color.black.opacity(0.10), dark: Color.white.opacity(0.10))
+    static let subtleLine = dynamic(light: Color.black.opacity(0.06), dark: Color.white.opacity(0.08))
+    static let cardStroke = dynamic(light: Color.black.opacity(0.08), dark: Color.white.opacity(0.10))
+    static let fieldStroke = dynamic(light: Color.black.opacity(0.12), dark: Color.white.opacity(0.12))
+    static let wellStroke = dynamic(light: Color.black.opacity(0.07), dark: Color.white.opacity(0.08))
+    static let glassStroke = dynamic(light: Color.white.opacity(0.45), dark: Color.white.opacity(0.12))
+    static let railDivider = dynamic(light: Color.clear, dark: Color.white.opacity(0.07))
+    static let cardFill = dynamic(light: Color.white.opacity(0.92), dark: Color(hex: 0x26262A))
+    static let panelFill = dynamic(light: Color(hex: 0xF2F2F2, alpha: 0.86), dark: Color(hex: 0x2A2A2E))
+    static let fieldFill = dynamic(light: Color.white, dark: Color(hex: 0x2A2A2E))
+    static let tableHeader = dynamic(light: Color(hex: 0xF4F4F4), dark: Color(hex: 0x323236))
+    static let mutedSurface = dynamic(light: Color(hex: 0xF7F7F7), dark: Color(hex: 0x2A2A2E))
+    static let wellFill = dynamic(light: Color(hex: 0xF2F2F2), dark: Color(hex: 0x2A2A2E))
+    static let chipFill = dynamic(light: Color(hex: 0xE2E2E2), dark: Color(hex: 0x323236))
+    static let tabTrack = dynamic(light: Color(hex: 0xE2E1E0, alpha: 0.9), dark: Color.white.opacity(0.08))
+    static let tabSelected = dynamic(light: Color.white, dark: Color(hex: 0x3A3A3E))
+    static let pageFill = dynamic(light: Color.white, dark: Color(hex: 0x1D1D1F))
+    static let sheetFill = dynamic(light: Color.white, dark: Color(hex: 0x26262A))
+    static let updateBannerReady = dynamic(light: Color(hex: 0xF4E8C8), dark: Color(hex: 0x3D3422))
+    static let updateBannerIdle = dynamic(light: Color(white: 0.94), dark: Color(hex: 0x2A2A2E))
+    static let updateFooter = dynamic(light: Color(white: 0.95), dark: Color(hex: 0x26262A))
+    static let danger = dynamic(light: Color(hex: 0xB42318), dark: Color(hex: 0xFF8A80))
+    static let muted = dynamic(light: Color(hex: 0x8A8A8A), dark: Color(hex: 0x98989F))
+    static let filterIcon = dynamic(light: Color(hex: 0x7A7A7A), dark: Color(hex: 0x98989F))
+    static let listSelection = dynamic(light: Color.accentColor.opacity(0.14), dark: Color.white.opacity(0.12))
+    static let rowHighlight = dynamic(light: Color.accentColor.opacity(0.10), dark: Color.white.opacity(0.10))
+    static let rowHighlightMid = dynamic(light: Color.accentColor.opacity(0.12), dark: Color.white.opacity(0.12))
+    static let rowHighlightStrong = dynamic(light: Color.accentColor.opacity(0.16), dark: Color.white.opacity(0.16))
+
+    private struct AdaptiveColor: ShapeStyle, Hashable, Sendable {
+        var light: Color
+        var dark: Color
+
+        func resolve(in environment: EnvironmentValues) -> Color.Resolved {
+            (environment.colorScheme == .dark ? dark : light).resolve(in: environment)
+        }
+    }
+
+    private static func dynamic(light: Color, dark: Color) -> Color {
+        Color(AdaptiveColor(light: light, dark: dark))
+    }
+
+    private static func srgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
+        NSColor(
+            srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+            green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255,
+            alpha: alpha
+        )
+    }
 }
 
 extension Color {
@@ -334,9 +388,12 @@ struct LauncherTheme: Identifiable {
         ),
     ]
 
+    /// `nil` follows the real macOS appearance. Preferences forces its own
+    /// color scheme, which tints `NSApp.effectiveAppearance` and would otherwise
+    /// flip the System theme preview while the Mac itself stays light.
     @MainActor static func isDarkAppearance(_ scheme: ColorScheme? = nil) -> Bool {
         if let scheme { return scheme == .dark }
-        return NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return WorkflowSystemAppearance.currentIsDark()
     }
 
     /// Resolves a stored theme id. `"system"` and `"default"` follow the

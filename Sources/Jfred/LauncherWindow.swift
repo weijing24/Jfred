@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import JfredCore
 import QuartzCore
 import QuickLookUI
@@ -701,10 +702,22 @@ enum LauncherAnchorStore {
 
 struct LauncherRoot: View {
     var model: AppModel
-    @Environment(\.colorScheme) private var colorScheme
+    @State private var systemIsDark = WorkflowSystemAppearance.currentIsDark()
+
+    private var launcherIsDark: Bool {
+        WorkflowAppearance.isDark(
+            themeID: model.preferences.themeID,
+            customThemes: model.preferences.customThemes,
+            systemIsDark: systemIsDark
+        )
+    }
 
     var body: some View {
-        let theme = LauncherTheme.by(id: model.preferences.themeID, custom: model.preferences.customThemes, colorScheme: colorScheme)
+        let theme = LauncherTheme.by(
+            id: model.preferences.themeID,
+            custom: model.preferences.customThemes,
+            colorScheme: systemIsDark ? .dark : .light
+        )
         let queryEmpty = model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let showList = model.isClipboardViewerVisible || !queryEmpty
         VStack(alignment: .leading, spacing: 0) {
@@ -776,6 +789,10 @@ struct LauncherRoot: View {
         .onChange(of: model.activeWorkflowView != nil) { _, _ in
             model.launcher?.layout(animated: false)
         }
+        .onReceive(DistributedNotificationCenter.default().publisher(for: Notification.Name("AppleInterfaceThemeChangedNotification"))) { _ in
+            systemIsDark = WorkflowSystemAppearance.currentIsDark()
+        }
+        .preferredColorScheme(launcherIsDark ? .dark : .light)
     }
 
     private var showsClipboardPreview: Bool {

@@ -32,7 +32,7 @@ struct AppearancePane: View {
                             .foregroundStyle(JfredColor.ink)
                             .background(
                                 RoundedRectangle(cornerRadius: JfredMetrics.controlRadius, style: .continuous)
-                                    .fill(model.preferences.themeID == theme.id ? Color.accentColor.opacity(0.14) : Color.clear)
+                                    .fill(model.preferences.themeID == theme.id ? JfredColor.listSelection : Color.clear)
                             )
                             .contentShape(Rectangle())
                         }
@@ -182,6 +182,7 @@ struct ThemeEditorSheet: View {
         }
         .padding(20)
         .frame(width: 580, height: 640)
+        .preferencesSheetChrome()
     }
 
     private func field(_ title: String, _ binding: Binding<String>) -> some View {
@@ -374,7 +375,7 @@ struct UsagePane: View {
                 .padding(.horizontal, 24)
                 .padding(.bottom, 12)
         }
-        .background(Color.white)
+        .background(JfredColor.pageFill)
     }
 
     private func headline(_ stats: (days: [Date], series: [String: [Int]], total: Int, average: Double, since: Date?)) -> String {
@@ -434,7 +435,7 @@ struct UsageChart: View {
             context.draw(Text("Now").font(.system(size: 11)).foregroundColor(.secondary), at: CGPoint(x: size.width - 16, y: size.height - 8))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.white)
+        .background(JfredColor.pageFill)
     }
 }
 
@@ -460,7 +461,7 @@ struct UpdatePane: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 10)
-            .background(model.updateReady ? Color(hex: 0xF4E8C8) : Color(white: 0.94))
+            .background(model.updateReady ? JfredColor.updateBannerReady : JfredColor.updateBannerIdle)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Change Log").font(.system(size: 28, weight: .bold))
@@ -468,7 +469,7 @@ struct UpdatePane: View {
                         .foregroundStyle(.secondary)
                     if case .failed(let message) = model.updatePhase {
                         Text(message)
-                            .foregroundStyle(Color(hex: 0xB42318))
+                            .foregroundStyle(JfredColor.danger)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Divider()
@@ -496,9 +497,9 @@ struct UpdatePane: View {
                     .disabled(buttonDisabled)
             }
             .padding(12)
-            .background(Color(white: 0.95))
+            .background(JfredColor.updateFooter)
         }
-        .background(Color.white)
+        .background(JfredColor.pageFill)
         .onAppear { model.checkForUpdates(userInitiated: false) }
     }
 
@@ -630,7 +631,7 @@ struct HelpPane: View {
                                 }
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(RoundedRectangle(cornerRadius: 6).fill(Color(hex: 0xF7F7F7)))
+                                .background(RoundedRectangle(cornerRadius: 6).fill(JfredColor.mutedSurface))
                             }
                         }
                         Divider()
