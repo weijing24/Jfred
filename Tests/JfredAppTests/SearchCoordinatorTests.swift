@@ -168,19 +168,21 @@ struct SearchCoordinatorTests {
     @Test func emptyQueryClearsWithoutWaitingForDebounce() async {
         let evaluator = RecordingEvaluator()
         let host = SearchHostDouble()
-        let coordinator = SearchCoordinator(evaluator: evaluator, spotlight: IdleSpotlight(), searchDebounceMs: 800)
+        let coordinator = SearchCoordinator(evaluator: evaluator, spotlight: IdleSpotlight(), searchDebounceMs: 5_000)
         coordinator.host = host
         host.preferences = quietPreferences()
         host.query = "hello"
         coordinator.schedule()
+        #expect(coordinator.searching)
         host.query = ""
         host.installed = [row("stale", title: "stale")]
         let clock = ContinuousClock()
         let started = clock.now
         coordinator.schedule()
+        #expect(!coordinator.searching)
         await waitUntil { host.installed.map(\.id) == ["row:"] }
         #expect(host.installed.map(\.id) == ["row:"])
-        #expect(started.duration(to: clock.now) < .milliseconds(400))
+        #expect(started.duration(to: clock.now) < .seconds(2))
         #expect(await evaluator.queries == [""])
     }
 }
