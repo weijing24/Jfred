@@ -41,12 +41,26 @@ enum Shell {
         process.standardError = FileHandle.nullDevice
         let collected = ShellBuffer()
         let handle = out.fileHandleForReading
-        handle.readabilityHandler = { file in
-            let chunk = file.availableData
-            guard !chunk.isEmpty else { return }
-            collected.append(chunk)
+        let fd = handle.fileDescriptor
+        let flags = fcntl(fd, F_GETFL)
+        if flags >= 0 {
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
         }
-        do { try process.run() } catch { return "" }
+        let ioQueue = DispatchQueue(label: "dev.jim.jfred.shell.io")
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue)
+        source.setEventHandler {
+            if drainNonBlocking(fd: fd, into: collected) {
+                source.cancel()
+            }
+        }
+        source.resume()
+        do {
+            try process.run()
+        } catch {
+            ioQueue.sync { source.cancel() }
+            withExtendedLifetime(out) {}
+            return ""
+        }
         let group = DispatchGroup()
         group.enter()
         process.terminationHandler = { _ in group.leave() }
@@ -56,12 +70,31 @@ enum Shell {
             process.terminate()
             _ = group.wait(timeout: .now() + 0.6)
         }
-        handle.readabilityHandler = nil
-        if !timedOut {
-            let tail = handle.availableData
-            if !tail.isEmpty { collected.append(tail) }
+        let drainTail = !timedOut
+        ioQueue.sync {
+            if drainTail {
+                _ = drainNonBlocking(fd: fd, into: collected)
+            }
+            source.cancel()
         }
+        withExtendedLifetime(out) {}
         return String(data: collected.snapshot(), encoding: .utf8) ?? ""
+    }
+
+    /// Reads until EOF or `EAGAIN`. `EINTR` retries. Returns `true` on EOF.
+    @discardableResult
+    private static func drainNonBlocking(fd: Int32, into buffer: ShellBuffer) -> Bool {
+        var chunk = [UInt8](repeating: 0, count: 16_384)
+        while true {
+            let n = Darwin.read(fd, &chunk, chunk.count)
+            if n > 0 {
+                buffer.append(Data(chunk.prefix(n)))
+                continue
+            }
+            if n == 0 { return true }
+            if errno == EINTR { continue }
+            return false
+        }
     }
 
     static func osascript(_ source: String, timeout: TimeInterval = 4) -> String {
@@ -805,7 +838,7 @@ final class SnippetExpander: @unchecked Sendable {
     private func expand(_ replacement: String, rtf: Data?, deleting deletes: Int) {
         // Read before the temporary write below replaces the clipboard.
         let history = AppRuntime.model?.clipboardCoordinator.recentTextHistory() ?? []
-        let expansion = expandSnippet(replacement, clipboard: TemporaryClipboard.userText(), clipboardHistory: history)
+        let clipboard = TemporaryClipboard.userText()
         let pasteDelayMs = AppRuntime.model?.preferences.pasteDelayMs ?? 80
         let restoreDelay = max(0.35, Double(max(0, pasteDelayMs)) / 1000.0 + 0.25)
         lock.lock()
@@ -815,9 +848,13 @@ final class SnippetExpander: @unchecked Sendable {
         lock.unlock()
         postSynthetic(KeyCode.delete, count: deletes)
         let pending: ClipboardRestore?
-        if let rtf, !rtf.isEmpty {
-            pending = TemporaryClipboard.writeRich(rtf: rtf, plainText: expansion.text, restoring: restore)
+        let expansion: SnippetExpansion
+        if let rtf, !rtf.isEmpty,
+           let rich = ClipboardBoard.expandRichText(rtf: rtf, clipboard: clipboard, clipboardHistory: history) {
+            expansion = SnippetExpansion(text: rich.plainText, cursorOffset: rich.cursorOffset)
+            pending = TemporaryClipboard.writeRich(rtf: rich.rtf, plainText: rich.plainText, restoring: restore)
         } else {
+            expansion = expandSnippet(replacement, clipboard: clipboard, clipboardHistory: history)
             pending = TemporaryClipboard.write(expansion.text, restoring: restore)
         }
         postSynthetic(KeyCode.v, flags: .maskCommand)

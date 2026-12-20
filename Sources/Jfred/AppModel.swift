@@ -37,7 +37,7 @@ enum Seed {
 final class AppModel {
     // Saved state. Each change marks the file it lives in, so a save writes
     // only the files that changed: state.json, clips.json or usage.json.
-    var preferences = Preferences() { didSet { unsavedSections.insert(.main) } }
+    var preferences = Preferences() { didSet { if !suppressMainDirty { unsavedSections.insert(.main) } } }
     var workflows: [Workflow] = [] { didSet { unsavedSections.insert(.main) } }
     var snippets: [Snippet] = [] { didSet { unsavedSections.insert(.main) } }
     var clips: [ClipItem] {
@@ -197,6 +197,7 @@ final class AppModel {
         get { hotkeyCoordinator.hotkeyWarning }
         set { hotkeyCoordinator.hotkeyWarning = newValue }
     }
+    var snippetExpansionWarning = ""
     var hotkeyFieldFocused: Bool {
         get { hotkeyCoordinator.hotkeyFieldFocused }
         set { hotkeyCoordinator.hotkeyFieldFocused = newValue }
@@ -297,6 +298,9 @@ final class AppModel {
     @ObservationIgnored private var unsavedLocalKnowledge = false
     @ObservationIgnored private var unsavedLocalSelections = false
     @ObservationIgnored private var suppressLocalDirty = false
+    @ObservationIgnored private var suppressMainDirty = false
+    /// True when the next `state.json` write must also refresh local SQLite tables.
+    @ObservationIgnored private var mainNeedsLocalSync = false
     @ObservationIgnored private var lastHistoryReload: Date?
     /// Tests turn this off so a preference edit does not write the user's state.
     @ObservationIgnored var persistsEdits = true
@@ -1436,10 +1440,16 @@ final class AppModel {
             unsavedLocalSelections = true
         }
         if preferences.storeTypedQuery && !query.trimmingCharacters(in: .whitespaces).isEmpty {
+            suppressMainDirty = true
             preferences.recentQueries.removeAll { $0 == query }
             preferences.recentQueries.insert(query, at: 0)
             if preferences.recentQueries.count > 20 { preferences.recentQueries.removeLast(preferences.recentQueries.count - 20) }
             preferences.lastQueryDate = Date()
+            suppressMainDirty = false
+            let queriesPersisted = LocalStorePool.shared.store(at: localDirectory())?.saveRecentQueries(preferences.recentQueries, lastQueryDate: preferences.lastQueryDate) ?? false
+            if !queriesPersisted {
+                unsavedSections.insert(.main)
+            }
         }
         if !persisted || !unsavedSections.isEmpty {
             scheduleSave()
@@ -2132,6 +2142,7 @@ final class AppModel {
             ignoreApps: preferences.snippetIgnoreApps,
             expandImmediately: preferences.snippetExpandImmediately
         )
+        snippetExpansionWarning = SnippetExpander.shared.tapWarning
     }
 
     func showClipboardViewer() {
@@ -2312,6 +2323,7 @@ final class AppModel {
         unsavedSections = sectionsToWrite
         unsavedLocalKnowledge = false
         unsavedLocalSelections = false
+        mainNeedsLocalSync = loaded.sectionsToWrite.contains(.main)
         finishJfredStore()
         if !loaded.sectionsToWrite.isEmpty { scheduleSave() }
     }
@@ -2382,7 +2394,10 @@ final class AppModel {
         let local = localDirectory()
         let directory = supportDirectory()
         SupportPaths.storeSyncFolder(preferences.syncFolder)
-        if directory != lastSaveDirectory {
+        let directoryChanged = directory != lastSaveDirectory
+        let syncLocalInMain = mainNeedsLocalSync || directoryChanged
+        mainNeedsLocalSync = false
+        if directoryChanged {
             sections = .all
             saveKnowledge = true
             saveSelections = true
@@ -2395,10 +2410,10 @@ final class AppModel {
         var snapshot = StateWriter.Snapshot()
         if sections.contains(.main) {
             snapshot.main = DiskState(preferences: preferences, workflows: workflows, snippets: snippets, clips: [], usage: [], knowledge: knowledge, selections: selections)
-        } else {
-            if saveKnowledge { snapshot.knowledge = knowledge }
-            if saveSelections { snapshot.selections = selections }
+            snapshot.includesLocalTablesInMain = syncLocalInMain
         }
+        if saveKnowledge { snapshot.knowledge = knowledge }
+        if saveSelections { snapshot.selections = selections }
         if sections.contains(.clips) { snapshot.clips = clips }
         if sections.contains(.usage) { snapshot.usage = usage }
         snapshot.syncDirectory = directory

@@ -25,6 +25,12 @@ public struct DiskState: Codable, Equatable, Sendable {
         self.skippedWorkflowCount = 0
     }
 
+    /// Empty preferences, workflows and local tables. Used when a partial write
+    /// has to create `state.json` and nothing has been read yet.
+    public init() {
+        self.init(preferences: Preferences(), workflows: [], snippets: [], clips: [], usage: [], knowledge: [:], selections: [:])
+    }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         preferences = try container.decode(Preferences.self, forKey: .preferences)
@@ -205,6 +211,12 @@ public enum StateStore {
             clips = store.loadClips()
             knowledge = store.loadKnowledge()
             selections = store.loadSelections()
+            if let localQueries = store.loadRecentQueries() {
+                state?.preferences.recentQueries = localQueries.queries
+                state?.preferences.lastQueryDate = localQueries.lastQueryDate
+            } else if let legacyQueries = state?.preferences.recentQueries, !legacyQueries.isEmpty {
+                _ = store.saveRecentQueries(legacyQueries, lastQueryDate: state?.preferences.lastQueryDate)
+            }
         }
 
         var toWrite: StateSections = []
@@ -305,6 +317,10 @@ public final class StateWriter: @unchecked Sendable {
         public var syncDirectory: URL?
         /// Local folder. Nil uses `syncDirectory`, then the `submit` directory.
         public var localDirectory: URL?
+        /// When false, `main` updates `state.json` without replacing the local
+        /// knowledge and selection tables. Defaults to true so existing callers
+        /// keep writing those tables from `main`.
+        public var includesLocalTablesInMain: Bool = true
 
         public init(
             main: DiskState? = nil,
@@ -313,7 +329,8 @@ public final class StateWriter: @unchecked Sendable {
             knowledge: [String: String]? = nil,
             selections: [String: SelectionStat]? = nil,
             syncDirectory: URL? = nil,
-            localDirectory: URL? = nil
+            localDirectory: URL? = nil,
+            includesLocalTablesInMain: Bool = true
         ) {
             self.main = main
             self.clips = clips
@@ -322,6 +339,7 @@ public final class StateWriter: @unchecked Sendable {
             self.selections = selections
             self.syncDirectory = syncDirectory
             self.localDirectory = localDirectory
+            self.includesLocalTablesInMain = includesLocalTablesInMain
         }
 
         public var isEmpty: Bool { main == nil && clips == nil && usage == nil && knowledge == nil && selections == nil }
@@ -331,6 +349,11 @@ public final class StateWriter: @unchecked Sendable {
         var isolatesLocalData: Bool { syncDirectory != nil || localDirectory != nil }
 
         mutating func merge(_ newer: Snapshot) {
+            if self.main != nil && newer.main != nil {
+                self.includesLocalTablesInMain = self.includesLocalTablesInMain || newer.includesLocalTablesInMain
+            } else if newer.main != nil {
+                self.includesLocalTablesInMain = newer.includesLocalTablesInMain
+            }
             if let main = newer.main { self.main = main }
             if let clips = newer.clips { self.clips = clips }
             if let usage = newer.usage { self.usage = usage }
@@ -491,8 +514,10 @@ public final class StateWriter: @unchecked Sendable {
             }
         }
         let clipsToWrite = snapshot.clips ?? unwrittenClips
-        let knowledgeToWrite = snapshot.knowledge ?? snapshot.main?.knowledge ?? unwrittenKnowledge
-        let selectionsToWrite = snapshot.selections ?? snapshot.main?.selections ?? unwrittenSelections
+        let mainKnowledge = snapshot.includesLocalTablesInMain ? snapshot.main?.knowledge : nil
+        let mainSelections = snapshot.includesLocalTablesInMain ? snapshot.main?.selections : nil
+        let knowledgeToWrite = snapshot.knowledge ?? mainKnowledge ?? unwrittenKnowledge
+        let selectionsToWrite = snapshot.selections ?? mainSelections ?? unwrittenSelections
 
         var clipsOK = clipsToWrite == nil
         var knowledgeOK = knowledgeToWrite == nil
@@ -535,12 +560,18 @@ public final class StateWriter: @unchecked Sendable {
         // write in this attempt succeeds. A failed open or replace keeps them.
         let persisted = opened && clipsOK && knowledgeOK && selectionsOK
         let needsFallbackMain = !persisted && (knowledgeToWrite != nil || selectionsToWrite != nil)
+        if lastMain == nil, snapshot.main != nil || mainHoldsSplitData || needsFallbackMain {
+            lastMain = StateStore.readState(syncDirectory.appendingPathComponent(StateFileName.state)) ?? DiskState()
+        }
         guard snapshot.main != nil || mainHoldsSplitData || needsFallbackMain, var main = lastMain else { return }
         main.clips = []
         main.usage = []
         if persisted {
             main.knowledge = [:]
             main.selections = [:]
+        } else {
+            if let unwrittenKnowledge { main.knowledge = unwrittenKnowledge }
+            if let unwrittenSelections { main.selections = unwrittenSelections }
         }
         if writeMain(main, to: syncDirectory) {
             mainHoldsSplitData = !persisted
@@ -553,6 +584,21 @@ public final class StateWriter: @unchecked Sendable {
         lastIsolated = false
         if let main = snapshot.main { lastMain = main }
         var rewriteMain = snapshot.main != nil
+        if snapshot.knowledge != nil || snapshot.selections != nil {
+            if lastMain == nil && snapshot.main == nil {
+                lastMain = StateStore.readState(directory.appendingPathComponent(StateFileName.state)) ?? DiskState()
+            }
+            if let knowledge = snapshot.knowledge, var main = lastMain {
+                main.knowledge = knowledge
+                lastMain = main
+                rewriteMain = true
+            }
+            if let selections = snapshot.selections, var main = lastMain {
+                main.selections = selections
+                lastMain = main
+                rewriteMain = true
+            }
+        }
         // Split files first. A crash between the writes then leaves clips in
         // both places, which loading merges, never in neither.
         if let clips = snapshot.clips ?? unwrittenClips {

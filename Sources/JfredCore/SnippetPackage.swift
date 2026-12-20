@@ -183,12 +183,18 @@ public enum SnippetPackage: Sendable {
         return text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
     }
 
+    static func archiveModeIsSymlink<S: StringProtocol>(_ mode: S) -> Bool {
+        guard mode.count >= 10, mode.first == "l" else { return false }
+        let flags = mode.dropFirst().prefix(9)
+        return flags.count == 9 && flags.allSatisfy { "rwx-stST".contains($0) }
+    }
+
     private static func archiveContainsSymlink(_ url: URL) throws -> Bool {
         let text = try commandOutput("/usr/bin/unzip", ["-Z", url.path])
         for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
             let trimmed = line.drop { $0 == " " || $0 == "\t" }
             let mode = trimmed.prefix { !$0.isWhitespace }
-            if mode.count >= 10, mode.first == "l" { return true }
+            if Self.archiveModeIsSymlink(mode) { return true }
         }
         return false
     }

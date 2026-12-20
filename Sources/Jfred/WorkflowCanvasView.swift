@@ -26,6 +26,7 @@ struct WorkflowCanvasView: View {
     @State private var dragPreviewObjects: [WorkflowObject]?
     @State private var dragConnections: [WorkflowConnection] = []
     @State private var dragIDs: Set<UUID> = []
+    @GestureState private var isNodeDragging = false
     @State private var editingConnection: UUID?
     @State private var draftModifiers = 0
     @State private var draftSubtext = ""
@@ -62,6 +63,17 @@ struct WorkflowCanvasView: View {
             marquee = nil
             hoveredNodeID = nil
             hoveredPortObjectID = nil
+        }
+        .onChange(of: isNodeDragging) { _, dragging in
+            if !dragging {
+                DispatchQueue.main.async {
+                    if !isNodeDragging {
+                        dragPreviewObjects = nil
+                        dragBase = nil
+                        dragIDs = []
+                    }
+                }
+            }
         }
     }
 
@@ -483,6 +495,9 @@ struct WorkflowCanvasView: View {
 
     private func nodeDrag(_ object: WorkflowObject) -> some Gesture {
         DragGesture(minimumDistance: 4, coordinateSpace: .named("workflow-canvas"))
+            .updating($isNodeDragging) { _, state, _ in
+                state = true
+            }
             .onChanged { value in
                 guard let workflow else { return }
                 if dragBase == nil {
@@ -601,31 +616,38 @@ struct WorkflowCanvasView: View {
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
-        guard let window = monitor.view?.window, event.window == window else { return false }
-        if CanvasMonitorBox.isTextInput(window) || !monitor.isPointerInsideCanvas { return false }
+        guard let window = monitor.view?.window, event.window == window, window.attachedSheet == nil else { return false }
+        if CanvasMonitorBox.isTextInput(window) { return false }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        let canvasFocused = monitor.isCanvasActive || monitor.isPointerInsideCanvas
         if flags.contains(.command) {
             switch chars {
             case "z":
                 if flags.contains(.shift) { model.redoWorkflowGraph() } else { model.undoWorkflowGraph() }
                 return true
             case "c":
+                guard canvasFocused, !model.selectedWorkflowObjectIDs.isEmpty else { return false }
                 model.copySelectedWorkflowObjects()
                 return true
             case "v":
+                guard canvasFocused else { return false }
                 model.pasteWorkflowObjects()
                 return true
             case "d":
+                guard canvasFocused, !model.selectedWorkflowObjectIDs.isEmpty else { return false }
                 model.duplicateSelectedWorkflowObjects()
                 return true
             case "=", "+":
+                guard canvasFocused else { return false }
                 zoom(by: 1.15)
                 return true
             case "-":
+                guard canvasFocused else { return false }
                 zoom(by: 1 / 1.15)
                 return true
             case "0":
+                guard canvasFocused else { return false }
                 resetZoom()
                 return true
             default:
@@ -633,6 +655,7 @@ struct WorkflowCanvasView: View {
             }
         }
         if event.keyCode == 51 || event.keyCode == 117 {
+            guard canvasFocused, !model.selectedWorkflowObjectIDs.isEmpty else { return false }
             model.deleteWorkflowObjects(model.selectedWorkflowObjectIDs)
             return true
         }
@@ -876,12 +899,13 @@ final class CanvasMonitorBox {
     var onSpace: ((Bool) -> Void)?
     var onKey: ((NSEvent) -> Bool)?
     weak var view: NSView?
+    var isCanvasActive = true
     private var tokens: [Any] = []
     private var middleLast: NSPoint?
 
     func start() {
         guard tokens.isEmpty else { return }
-        let mask: NSEvent.EventTypeMask = [.scrollWheel, .keyDown, .keyUp, .otherMouseDown, .otherMouseDragged, .otherMouseUp]
+        let mask: NSEvent.EventTypeMask = [.scrollWheel, .keyDown, .keyUp, .otherMouseDown, .otherMouseDragged, .otherMouseUp, .leftMouseDown, .rightMouseDown]
         let token = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
             self?.handle(event) ?? event
         }
@@ -921,6 +945,11 @@ final class CanvasMonitorBox {
             return nil
         case .otherMouseUp:
             middleLast = nil
+            return event
+        case .leftMouseDown, .rightMouseDown:
+            if event.window == window {
+                isCanvasActive = isPointerInsideCanvas
+            }
             return event
         case .keyDown:
             if event.keyCode == 49, !Self.isTextInput(window), isPointerInsideCanvas {

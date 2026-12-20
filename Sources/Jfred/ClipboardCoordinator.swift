@@ -185,10 +185,12 @@ final class ClipboardCoordinator {
     }
 
     func pastePlan(template: String, rtf: Data?, clipboard: String?) -> SnippetPastePlan {
-        let expansion = expandSnippet(template, clipboard: clipboard, clipboardHistory: recentTextHistory())
-        if let rtf, !rtf.isEmpty {
-            return .rich(plain: expansion.text, rtf: rtf, cursorOffset: expansion.cursorOffset)
+        let history = recentTextHistory()
+        if let rtf, !rtf.isEmpty,
+           let rich = ClipboardBoard.expandRichText(rtf: rtf, clipboard: clipboard, clipboardHistory: history) {
+            return .rich(plain: rich.plainText, rtf: rich.rtf, cursorOffset: rich.cursorOffset)
         }
+        let expansion = expandSnippet(template, clipboard: clipboard, clipboardHistory: history)
         return .plain(text: expansion.text, cursorOffset: expansion.cursorOffset)
     }
 

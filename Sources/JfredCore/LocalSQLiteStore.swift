@@ -747,12 +747,43 @@ public final class LocalSQLiteStore: @unchecked Sendable {
         return columnText(statement, 0)
     }
 
-    private func setMeta(_ key: String, value: String) {
-        guard let statement = prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)") else { return }
+    private struct RecentQueriesRecord: Codable {
+        var queries: [String]
+        var lastQueryTime: Double?
+    }
+
+    /// Stores typed-query history in `meta` under `recent_queries`. True when the row is replaced.
+    @discardableResult
+    public func saveRecentQueries(_ queries: [String], lastQueryDate: Date?) -> Bool {
+        let record = RecentQueriesRecord(
+            queries: queries,
+            lastQueryTime: lastQueryDate?.timeIntervalSinceReferenceDate
+        )
+        guard let data = try? JSONEncoder().encode(record),
+              let text = String(data: data, encoding: .utf8) else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        return setMeta("recent_queries", value: text)
+    }
+
+    /// Nil when `recent_queries` has never been stored or cannot be decoded.
+    public func loadRecentQueries() -> (queries: [String], lastQueryDate: Date?)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let text = readMeta("recent_queries"),
+              let data = text.data(using: .utf8),
+              let record = try? JSONDecoder().decode(RecentQueriesRecord.self, from: data) else { return nil }
+        let date = record.lastQueryTime.map { Date(timeIntervalSinceReferenceDate: $0) }
+        return (record.queries, date)
+    }
+
+    @discardableResult
+    private func setMeta(_ key: String, value: String) -> Bool {
+        guard let statement = prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)") else { return false }
         defer { sqlite3_finalize(statement) }
         bindText(statement, 1, key)
         bindText(statement, 2, value)
-        _ = sqlite3_step(statement)
+        return sqlite3_step(statement) == SQLITE_DONE
     }
 
     private func errorMessage() -> String {

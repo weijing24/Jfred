@@ -30,6 +30,55 @@ public struct SnippetExpansion: Equatable, Sendable {
 ///
 /// Unknown tokens stay as typed. Inserted values are never expanded again, so a
 /// clipboard holding `{date}` pastes those characters.
+public struct ResolvedSnippetToken: Equatable, Sendable {
+    public var range: Range<String.Index>
+    public var replacement: String
+    public var isCursor: Bool
+
+    public init(range: Range<String.Index>, replacement: String, isCursor: Bool) {
+        self.range = range
+        self.replacement = replacement
+        self.isCursor = isCursor
+    }
+}
+
+/// Token spans in `template`, using the same recognition rules as `expandSnippet`.
+/// Unknown braces stay out of the list so the caller can keep them as typed.
+public func resolveSnippetTokens(
+    in template: String,
+    now: Date = Date(),
+    clipboard: String? = nil,
+    clipboardHistory: [String] = [],
+    locale: Locale = .current,
+    timeZone: TimeZone = .current
+) -> [ResolvedSnippetToken] {
+    let resolver = SnippetTokenResolver(
+        now: now,
+        clipboard: clipboard,
+        clipboardHistory: clipboardHistory,
+        locale: locale,
+        timeZone: timeZone
+    )
+    var tokens: [ResolvedSnippetToken] = []
+    var rest = template[...]
+    while let open = rest.firstIndex(of: "{") {
+        let bodyStart = template.index(after: open)
+        guard bodyStart <= template.endIndex, let close = template[bodyStart...].firstIndex(of: "}") else { break }
+        let body = template[bodyStart..<close]
+        let tokenEnd = template.index(after: close)
+        if body == "cursor" {
+            tokens.append(ResolvedSnippetToken(range: open..<tokenEnd, replacement: "", isCursor: true))
+            rest = template[tokenEnd...]
+        } else if let value = resolver.value(for: body) {
+            tokens.append(ResolvedSnippetToken(range: open..<tokenEnd, replacement: value, isCursor: false))
+            rest = template[tokenEnd...]
+        } else {
+            rest = template[bodyStart...]
+        }
+    }
+    return tokens
+}
+
 public func expandSnippet(
     _ template: String,
     now: Date = Date(),
@@ -38,46 +87,29 @@ public func expandSnippet(
     locale: Locale = .current,
     timeZone: TimeZone = .current
 ) -> SnippetExpansion {
-    let resolver = SnippetTokenResolver(
+    let tokens = resolveSnippetTokens(
+        in: template,
         now: now,
         clipboard: clipboard,
         clipboardHistory: clipboardHistory,
         locale: locale,
         timeZone: timeZone
     )
-    var beforeCursor = ""
-    // Becomes non-nil at the first `{cursor}`; text from there on goes here.
-    var afterCursor: String?
-    func emit<S: StringProtocol>(_ piece: S) {
-        if afterCursor != nil {
-            afterCursor?.append(contentsOf: piece)
+    var text = ""
+    var cursorAt: String.Index?
+    var index = template.startIndex
+    for token in tokens {
+        text.append(contentsOf: template[index..<token.range.lowerBound])
+        if token.isCursor {
+            if cursorAt == nil { cursorAt = text.endIndex }
         } else {
-            beforeCursor.append(contentsOf: piece)
+            text.append(token.replacement)
         }
+        index = token.range.upperBound
     }
-
-    var rest = template[...]
-    while let open = rest.firstIndex(of: "{") {
-        emit(rest[..<open])
-        rest = rest[open...]
-        let bodyStart = rest.index(after: rest.startIndex)
-        guard let close = rest[bodyStart...].firstIndex(of: "}") else { break }
-        let body = rest[bodyStart..<close]
-        if body == "cursor" {
-            if afterCursor == nil { afterCursor = "" }
-            rest = rest[rest.index(after: close)...]
-        } else if let value = resolver.value(for: body) {
-            emit(value)
-            rest = rest[rest.index(after: close)...]
-        } else {
-            emit("{")
-            rest = rest[bodyStart...]
-        }
-    }
-    emit(rest)
-
-    let tail = afterCursor ?? ""
-    return SnippetExpansion(text: beforeCursor + tail, cursorOffset: tail.count)
+    text.append(contentsOf: template[index...])
+    let offset = cursorAt.map { text[$0...].count } ?? 0
+    return SnippetExpansion(text: text, cursorOffset: offset)
 }
 
 /// Snippet text for display: placeholders stay readable, the caret marker goes.

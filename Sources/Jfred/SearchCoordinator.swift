@@ -283,7 +283,8 @@ final class SearchCoordinator {
 
     private func startTextSearch(raw: String, token: Int) {
         guard let host else { return }
-        let debounce = searchDebounceMs
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let debounce = trimmed.isEmpty ? 0 : searchDebounceMs
         let context = snapshot(host: host, raw: raw, files: [])
         let evaluator = evaluator
         searching = debounce > 0
@@ -298,6 +299,7 @@ final class SearchCoordinator {
                working.preferences.dictionarySpellEnabled,
                let word = argument(of: working.preferences.dictionarySpellKeyword, in: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
                !word.isEmpty {
+                // NSSpellChecker runs on @MainActor after the typing debounce.
                 working.spellSuggestions = DictionaryLookup.spell(word)
                 guard !Task.isCancelled, token == self.generation else { return }
             }

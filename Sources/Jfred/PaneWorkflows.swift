@@ -41,7 +41,12 @@ struct WorkflowArtworkIcon<Fallback: View>: View {
     @ViewBuilder var fallback: () -> Fallback
 
     @State private var loaded: NSImage?
-    @State private var loadedPath: String?
+    @State private var loadedKey: String?
+
+    private var currentRequest: IconCache.Request? {
+        guard let path, !path.isEmpty else { return nil }
+        return IconCache.Request(path: path, style: .artwork, pointSide: IconCache.bucketSide(side))
+    }
 
     var body: some View {
         let image = currentImage
@@ -50,37 +55,37 @@ struct WorkflowArtworkIcon<Fallback: View>: View {
                 Image(nsImage: image)
                     .resizable()
                     .interpolation(.high)
+                    .scaledToFit()
                     .frame(width: side, height: side)
                     .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             } else {
                 fallback()
             }
         }
-        .task(id: path) {
-            guard let path, !path.isEmpty else {
+        .task(id: currentRequest) {
+            guard let request = currentRequest else {
                 loaded = nil
-                loadedPath = nil
+                loadedKey = nil
                 return
             }
-            let request = IconCache.Request(path: path, style: .artwork)
             if let cached = IconCache.shared.image(for: request) {
                 loaded = cached
-                loadedPath = path
+                loadedKey = request.key
                 return
             }
-            let target = path
+            let targetKey = request.key
             _ = IconCache.shared.image(for: request, priority: .high) { image in
-                guard self.path == target else { return }
+                guard currentRequest?.key == targetKey else { return }
                 loaded = image
-                loadedPath = target
+                loadedKey = targetKey
             }
         }
     }
 
     private var currentImage: NSImage? {
-        guard let path, !path.isEmpty else { return nil }
-        if loadedPath == path, let loaded { return loaded }
-        return IconCache.shared.image(for: IconCache.Request(path: path, style: .artwork))
+        guard let request = currentRequest else { return nil }
+        if loadedKey == request.key, let loaded { return loaded }
+        return IconCache.shared.image(for: request)
     }
 }
 

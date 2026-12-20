@@ -292,7 +292,7 @@ private struct WorkflowGridThumbnail: View {
                 symbolView(symbolName)
             } else if expanded.contains("/") {
                 let ext = (expanded as NSString).pathExtension.lowercased()
-                AppIcon(path: expanded, preview: Self.imageExtensions.contains(ext), side: 64)
+                AppIcon(path: expanded, preview: Self.imageExtensions.contains(ext), side: 192, flexible: true)
             } else if NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) != nil {
                 symbolView(symbolName)
             } else {

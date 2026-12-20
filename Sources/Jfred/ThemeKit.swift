@@ -833,6 +833,15 @@ final class IconCache {
     static let countLimit = 768
     static let costLimit = 24 * 1024 * 1024
 
+    /// Point size used when drawing. 40pt rows keep the historical cache key;
+    /// larger views get their own bitmap so Retina grids stay sharp.
+    nonisolated static func bucketSide(_ requested: CGFloat) -> Int {
+        if requested <= 40 { return 40 }
+        if requested <= 64 { return 64 }
+        if requested <= 96 { return 96 }
+        return 192
+    }
+
     enum Style: Sendable, Hashable {
         /// The Finder icon of a file, folder or app.
         case file
@@ -847,6 +856,7 @@ final class IconCache {
     struct Request: Sendable, Hashable {
         var path: String
         var style: Style
+        var pointSide: Int = 40
 
         /// Parses a `SearchResult` icon string; nil for symbols and other icons
         /// that need no drawing.
@@ -859,18 +869,22 @@ final class IconCache {
             return nil
         }
 
-        init(path: String, style: Style) {
+        init(path: String, style: Style, pointSide: Int = 40) {
             self.path = path
             self.style = style
+            self.pointSide = pointSide
         }
 
         var key: String {
+            let base: String
             switch style {
-            case .file: return path
-            case .preview: return "preview:\(path)"
-            case .artwork: return "image:\(path)"
-            case .fileType: return "filetype:\(path)"
+            case .file: base = path
+            case .preview: base = "preview:\(path)"
+            case .artwork: base = "image:\(path)"
+            case .fileType: base = "filetype:\(path)"
             }
+            if pointSide == 40 { return base }
+            return base + "@\(pointSide)"
         }
     }
 
@@ -892,7 +906,6 @@ final class IconCache {
         queue.qualityOfService = .userInitiated
         return queue
     }()
-    nonisolated private static let side: CGFloat = 40
     private var placeholders: [String: NSImage] = [:]
 
     /// The icon if it is cached. Otherwise starts drawing it, unless that has
@@ -992,17 +1005,18 @@ final class IconCache {
 
     nonisolated private static func render(_ request: Request) -> Rendered? {
         let path = request.path
+        let side = CGFloat(request.pointSide)
         switch request.style {
         case .preview:
-            if let thumbnail = imageThumbnail(path) { return thumbnail }
-            return draw(NSWorkspace.shared.icon(forFile: path))
+            if let thumbnail = imageThumbnail(path, side: side) { return thumbnail }
+            return draw(NSWorkspace.shared.icon(forFile: path), side: side)
         case .fileType:
-            return draw(workspaceIcon(forFileType: path))
+            return draw(workspaceIcon(forFileType: path), side: side)
         case .artwork:
-            if let artwork = artworkImage(at: path) { return draw(artwork) }
-            return draw(NSWorkspace.shared.icon(forFile: path))
+            if let artwork = artworkImage(at: path, side: side) { return draw(artwork, side: side) }
+            return draw(NSWorkspace.shared.icon(forFile: path), side: side)
         case .file:
-            return draw(path.isEmpty ? NSWorkspace.shared.icon(for: .folder) : NSWorkspace.shared.icon(forFile: path))
+            return draw(path.isEmpty ? NSWorkspace.shared.icon(for: .folder) : NSWorkspace.shared.icon(forFile: path), side: side)
         }
     }
 
@@ -1017,25 +1031,25 @@ final class IconCache {
         "png", "jpg", "jpeg", "gif", "tif", "tiff", "heic", "webp", "bmp",
     ]
 
-    nonisolated private static func artworkImage(at path: String) -> NSImage? {
+    nonisolated private static func artworkImage(at path: String, side: CGFloat) -> NSImage? {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue else {
             return nil
         }
         let ext = (path as NSString).pathExtension.lowercased()
-        if rasterExtensions.contains(ext), let thumb = imageThumbnail(path) {
+        if rasterExtensions.contains(ext), let thumb = imageThumbnail(path, side: side) {
             return NSImage(cgImage: thumb.image, size: thumb.size)
         }
         if let image = NSImage(contentsOfFile: path), image.isValid,
            image.size.width > 0, image.size.height > 0, !image.representations.isEmpty {
             return image
         }
-        return imageThumbnail(path).map { NSImage(cgImage: $0.image, size: $0.size) }
+        return imageThumbnail(path, side: side).map { NSImage(cgImage: $0.image, size: $0.size) }
     }
 
     /// Draws `source` into a square bitmap twice the icon size, keeping its
     /// aspect ratio. A large image file is not kept at full size.
-    nonisolated private static func draw(_ source: NSImage) -> Rendered? {
+    nonisolated private static func draw(_ source: NSImage, side: CGFloat) -> Rendered? {
         let pixels = Int(side * 2)
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(
@@ -1057,7 +1071,7 @@ final class IconCache {
         return Rendered(image: image, size: NSSize(width: side, height: side))
     }
 
-    nonisolated private static func imageThumbnail(_ path: String) -> Rendered? {
+    nonisolated private static func imageThumbnail(_ path: String, side: CGFloat) -> Rendered? {
         let url = URL(fileURLWithPath: path) as CFURL
         guard let source = CGImageSourceCreateWithURL(url, nil) else { return nil }
         let options: [CFString: Any] = [
@@ -1097,10 +1111,11 @@ struct AppIcon: NSViewRepresentable {
     var artwork: Bool = false
     var fileType: Bool = false
     var side: CGFloat = 40
+    var flexible: Bool = false
 
     private var request: IconCache.Request {
         let style: IconCache.Style = preview ? .preview : fileType ? .fileType : artwork ? .artwork : .file
-        return IconCache.Request(path: path, style: style)
+        return IconCache.Request(path: path, style: style, pointSide: IconCache.bucketSide(side))
     }
 
     func makeNSView(context: Context) -> IconImageView {
@@ -1123,7 +1138,10 @@ struct AppIcon: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: IconImageView, context: Context) -> CGSize? {
-        CGSize(width: side, height: side)
+        if flexible {
+            return CGSize(width: proposal.width ?? side, height: proposal.height ?? side)
+        }
+        return CGSize(width: side, height: side)
     }
 }
 

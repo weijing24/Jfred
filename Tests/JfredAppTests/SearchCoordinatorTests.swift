@@ -164,6 +164,25 @@ struct SearchCoordinatorTests {
         #expect(coordinator.renderedQuery == "open report")
         #expect(spotlight.searchTokens.count == 1)
     }
+
+    @Test func emptyQueryClearsWithoutWaitingForDebounce() async {
+        let evaluator = RecordingEvaluator()
+        let host = SearchHostDouble()
+        let coordinator = SearchCoordinator(evaluator: evaluator, spotlight: IdleSpotlight(), searchDebounceMs: 800)
+        coordinator.host = host
+        host.preferences = quietPreferences()
+        host.query = "hello"
+        coordinator.schedule()
+        host.query = ""
+        host.installed = [row("stale", title: "stale")]
+        let clock = ContinuousClock()
+        let started = clock.now
+        coordinator.schedule()
+        await waitUntil { host.installed.map(\.id) == ["row:"] }
+        #expect(host.installed.map(\.id) == ["row:"])
+        #expect(started.duration(to: clock.now) < .milliseconds(400))
+        #expect(await evaluator.queries == [""])
+    }
 }
 
 @MainActor

@@ -262,6 +262,54 @@ enum ClipboardBoard {
         guard let codePoint, let scalar = UnicodeScalar(codePoint) else { return nil }
         return String(scalar)
     }
+
+    /// Expands snippet tokens inside RTF, keeping the attributes of each replaced run.
+    /// Nil when `rtf` is empty or not a readable RTF document.
+    nonisolated static func expandRichText(
+        rtf: Data,
+        now: Date = Date(),
+        clipboard: String? = nil,
+        clipboardHistory: [String] = [],
+        locale: Locale = .current,
+        timeZone: TimeZone = .current
+    ) -> (rtf: Data, plainText: String, cursorOffset: Int)? {
+        guard !rtf.isEmpty,
+              let attr = NSMutableAttributedString(rtf: rtf, documentAttributes: nil) else { return nil }
+        let source = attr.string
+        let tokens = resolveSnippetTokens(
+            in: source,
+            now: now,
+            clipboard: clipboard,
+            clipboardHistory: clipboardHistory,
+            locale: locale,
+            timeZone: timeZone
+        )
+        var cursorUTF16: Int?
+        var shift = 0
+        for token in tokens {
+            let range = NSRange(token.range, in: source)
+            if token.isCursor, cursorUTF16 == nil {
+                cursorUTF16 = range.location + shift
+            }
+            shift += (token.replacement as NSString).length - range.length
+        }
+        for token in tokens.reversed() {
+            let range = NSRange(token.range, in: source)
+            attr.replaceCharacters(in: range, with: token.replacement)
+        }
+        let plain = attr.string
+        let cursorOffset: Int
+        if let cursorUTF16 {
+            let index = String.Index(utf16Offset: cursorUTF16, in: plain)
+            cursorOffset = plain[index...].count
+        } else {
+            cursorOffset = 0
+        }
+        guard let data = attr.rtf(from: NSRange(location: 0, length: attr.length), documentAttributes: [:]) else {
+            return nil
+        }
+        return (data, plain, cursorOffset)
+    }
 }
 
 /// Disk work for clipboard images. The actor's executor is not the main actor,

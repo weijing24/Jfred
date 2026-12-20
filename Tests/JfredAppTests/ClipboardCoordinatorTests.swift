@@ -191,9 +191,22 @@ struct ClipboardCoordinatorTests {
 
         let plain = coordinator.pastePlan(template: "Hi {clipboard:1}{cursor}!", rtf: nil, clipboard: "board")
         #expect(plain == .plain(text: "Hi second!", cursorOffset: 1))
-        let rtf = Data("rtf".utf8)
-        let rich = coordinator.pastePlan(template: "{clipboard:0}", rtf: rtf, clipboard: nil)
-        #expect(rich == .rich(plain: "first", rtf: rtf, cursorOffset: 0))
+        let invalidRTF = Data("rtf".utf8)
+        let fallback = coordinator.pastePlan(template: "{clipboard:0}", rtf: invalidRTF, clipboard: nil)
+        #expect(fallback == .plain(text: "first", cursorOffset: 0))
+
+        let richAttr = NSAttributedString(string: "{clipboard:0}{cursor}!")
+        if let validRTF = richAttr.rtf(from: NSRange(location: 0, length: richAttr.length), documentAttributes: [:]) {
+            let rich = coordinator.pastePlan(template: "{clipboard:0}{cursor}!", rtf: validRTF, clipboard: nil)
+            if case .rich(let expandedPlain, let expandedRTF, let offset) = rich {
+                #expect(expandedPlain == "first!")
+                #expect(offset == 1)
+                let decoded = NSAttributedString(rtf: expandedRTF, documentAttributes: nil)
+                #expect(decoded?.string == "first!")
+            } else {
+                Issue.record("Expected .rich paste plan for valid RTF data")
+            }
+        }
     }
 
     @Test func pollSkipsPasteboardCaptureWhenDisabledOrChangeCountUnchanged() {

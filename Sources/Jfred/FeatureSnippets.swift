@@ -48,6 +48,12 @@ extension FeaturesPane {
                         .font(.system(size: 11))
                         .foregroundStyle(JfredColor.sub)
                         .fixedSize(horizontal: false, vertical: true)
+                    if !model.snippetExpansionWarning.isEmpty {
+                        Text(model.snippetExpansionWarning)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Button("Auto Expansion Options") { model.showSnippetExpansionOptions = true }
                 }
                 .padding(14)
