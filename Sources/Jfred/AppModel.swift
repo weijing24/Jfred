@@ -102,6 +102,7 @@ final class AppModel {
     private(set) var pendingUpdate: UpdateRelease?
     private(set) var updateNotes = ""
     private var updateCatalog = UpdateCatalog(releases: [], publishedCount: 0)
+    private var updateCatalogSource: UpdateFeedSource = .api
     private var updateCatalogReady = false
     private var updateGeneration = 0
 
@@ -1336,9 +1337,13 @@ final class AppModel {
 
     private func runUpdateCheck(generation: Int) async {
         do {
-            let data = try await AppUpdater.fetchReleaseFeed(version: AppRelease.version)
-            let catalog = try AppUpdateFeed.parse(data, architecture: AppUpdateFeed.currentArchitecture)
+            let fetched = try await AppUpdater.fetchReleaseFeed(
+                version: AppRelease.version,
+                channel: UpdateChannel(preference: preferences.autoUpdateCheck)
+            )
             guard generation == updateGeneration else { return }
+            updateCatalogSource = fetched.source
+            let catalog = try AppUpdateFeed.parse(fetched.data, architecture: AppUpdateFeed.currentArchitecture)
             updateCatalog = catalog
             updateCatalogReady = true
             apply(AppUpdateFeed.offer(
@@ -1348,11 +1353,9 @@ final class AppModel {
             ))
         } catch {
             guard generation == updateGeneration else { return }
-            UpdateLog.append("check failed")
-            let message = error is UpdateFeedError
-                ? "The update feed was not valid."
-                : "Couldn't check for updates. Check the network and try again."
-            setUpdatePhase(.failed(message))
+            let detail = UpdateInstallError.checkText(error)
+            UpdateLog.append("check failed: \(detail)")
+            setUpdatePhase(.failed(detail))
         }
     }
 
@@ -1392,6 +1395,10 @@ final class AppModel {
             return
         default:
             break
+        }
+        if UpdateChannel(preference: preferences.autoUpdateCheck) == .prereleases, updateCatalogSource == .manifest {
+            checkForUpdates(userInitiated: true)
+            return
         }
         apply(AppUpdateFeed.offer(
             in: updateCatalog,

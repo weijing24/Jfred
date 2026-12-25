@@ -23,10 +23,29 @@ enum UpdateInstallError: Error {
         if case .message(let text) = error as? UpdateInstallError { return text }
         return "The update didn't finish. Check the network and try again."
     }
+
+    /// Text for a failed update check. Install failures stay on `text(_:)`,
+    /// which keeps the generic install sentence for errors other than `.message`.
+    static func checkText(_ error: Error) -> String {
+        if case .message(let text) = error as? UpdateInstallError { return text }
+        if error is UpdateFeedError {
+            return "The update feed was not valid."
+        }
+        if let urlError = error as? URLError {
+            return "Couldn't check for updates: \(urlError.localizedDescription)"
+        }
+        return "Couldn't check for updates. Check the network and try again."
+    }
+}
+
+enum UpdateFeedSource: Equatable, Sendable {
+    case manifest
+    case api
 }
 
 private enum UpdateTraffic {
     case api
+    case manifest
     case asset(version: String, architecture: String)
 }
 
@@ -47,6 +66,13 @@ private final class UpdateRedirectGuard: NSObject, URLSessionTaskDelegate, @unch
         switch traffic {
         case .api:
             guard AppUpdateFeed.isAllowedAPIHost(host) else { return nil }
+            return request
+        case .manifest:
+            if host.lowercased() == "github.com" {
+                guard AppUpdateFeed.isOfficialManifestURL(url) else { return nil }
+                return request
+            }
+            guard AppUpdateFeed.isAllowedAssetHost(host) else { return nil }
             return request
         case .asset(let version, let architecture):
             if host.lowercased() == "github.com" {
@@ -81,7 +107,73 @@ enum UpdateLog {
 }
 
 enum AppUpdater {
-    static func fetchReleaseFeed(version: String) async throws -> Data {
+    static func fetchReleaseFeed(version: String, channel: UpdateChannel = .updates) async throws -> (data: Data, source: UpdateFeedSource) {
+        if channel == .prereleases {
+            do {
+                let data = try await fetchAPIFeed(version: version)
+                return (data, .api)
+            } catch let apiError {
+                do {
+                    let data = try await fetchManifest(version: version)
+                    return (data, .manifest)
+                } catch {
+                    throw apiError
+                }
+            }
+        }
+        do {
+            let data = try await fetchManifest(version: version)
+            return (data, .manifest)
+        } catch let manifestError {
+            do {
+                let data = try await fetchAPIFeed(version: version)
+                return (data, .api)
+            } catch let apiError {
+                if isManifestNotFound(manifestError) { throw apiError }
+                throw isGenericFeedFailure(apiError) ? manifestError : apiError
+            }
+        }
+    }
+
+    private static func fetchManifest(version: String) async throws -> Data {
+        let redirect = UpdateRedirectGuard(traffic: .manifest)
+        let session = session(delegate: redirect, requestTimeout: 30)
+        defer { session.finishTasksAndInvalidate() }
+        var request = URLRequest(url: AppUpdateFeed.latestManifestURL())
+        request.timeoutInterval = 30
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue(userAgent(version), forHTTPHeaderField: "User-Agent")
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            UpdateLog.append("manifest request failed: \(error.localizedDescription)")
+            throw error
+        }
+        guard let http = response as? HTTPURLResponse else {
+            UpdateLog.append("manifest response was not HTTP")
+            throw UpdateInstallError.message("Couldn't check for updates. Check the network and try again.")
+        }
+        guard http.statusCode == 200 else {
+            let message = "Couldn't check for updates (HTTP \(http.statusCode)). Check the network and try again."
+            if http.statusCode != 404 {
+                UpdateLog.append("manifest HTTP \(http.statusCode)")
+            }
+            throw UpdateInstallError.message(message)
+        }
+        guard let host = response.url?.host, AppUpdateFeed.isAllowedAssetHost(host) else {
+            UpdateLog.append("manifest host rejected: \(response.url?.host ?? "none")")
+            throw UpdateInstallError.message("Couldn't check for updates. Check the network and try again.")
+        }
+        guard data.count <= AppUpdateFeed.maxFeedBytes else {
+            UpdateLog.append("manifest exceeded \(AppUpdateFeed.maxFeedBytes) bytes (\(data.count))")
+            throw UpdateFeedError.malformed
+        }
+        return data
+    }
+
+    private static func fetchAPIFeed(version: String) async throws -> Data {
         let redirect = UpdateRedirectGuard(traffic: .api)
         let session = session(delegate: redirect, requestTimeout: 30)
         defer { session.finishTasksAndInvalidate() }
@@ -92,14 +184,42 @@ enum AppUpdater {
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         request.setValue(userAgent(version), forHTTPHeaderField: "User-Agent")
         let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+        guard let http = response as? HTTPURLResponse else {
             throw UpdateInstallError.message("Couldn't check for updates. Check the network and try again.")
+        }
+        if http.statusCode != 200 {
+            let remaining = http.value(forHTTPHeaderField: "x-ratelimit-remaining")
+            let reset = http.value(forHTTPHeaderField: "x-ratelimit-reset")
+            let message = AppUpdateFeed.httpFailureMessage(
+                statusCode: http.statusCode,
+                rateLimitRemaining: remaining,
+                rateLimitResetUnix: reset
+            )
+            UpdateLog.append("api HTTP \(http.statusCode) x-ratelimit-remaining=\(remaining ?? "-") x-ratelimit-reset=\(reset ?? "-")")
+            throw UpdateInstallError.message(message)
         }
         guard let host = response.url?.host, AppUpdateFeed.isAllowedAPIHost(host) else {
             throw UpdateInstallError.message("Couldn't check for updates. Check the network and try again.")
         }
         guard data.count <= AppUpdateFeed.maxFeedBytes else { throw UpdateFeedError.malformed }
         return data
+    }
+
+    /// A transport failure or the generic network sentence. Rate-limit and HTTP
+    /// status text is specific and should win over a manifest failure.
+    private static func isGenericFeedFailure(_ error: Error) -> Bool {
+        if error is URLError || error is UpdateFeedError { return true }
+        if case .message(let text) = error as? UpdateInstallError {
+            return text == "Couldn't check for updates. Check the network and try again."
+        }
+        return true
+    }
+
+    private static func isManifestNotFound(_ error: Error) -> Bool {
+        if case .message(let text) = error as? UpdateInstallError {
+            return text.contains("(HTTP 404)")
+        }
+        return false
     }
 
     static func download(_ asset: UpdateAsset, version: String, architecture: String) async throws -> URL {

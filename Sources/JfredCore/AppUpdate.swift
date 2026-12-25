@@ -148,6 +148,7 @@ public enum AppUpdateFeed {
     public static let maxFeedBytes = 1_000_000
     public static let maxAssetBytes: Int64 = 80 * 1024 * 1024
     public static let notesLimit = 12_000
+    public static let manifestName = "release-manifest.json"
 
     public static var currentArchitecture: String {
         #if arch(arm64)
@@ -161,6 +162,12 @@ public enum AppUpdateFeed {
 
     public static func releasesURL() -> URL {
         URL(string: "https://api.github.com/repos/\(owner)/\(repo)/releases?per_page=30")!
+    }
+
+    /// Latest-release asset URL. GitHub serves this from the release CDN, so a
+    /// check does not spend the unauthenticated api.github.com rate limit.
+    public static func latestManifestURL() -> URL {
+        URL(string: "https://github.com/\(owner)/\(repo)/releases/latest/download/\(manifestName)")!
     }
 
     public static func assetName(version: String, architecture: String) -> String {
@@ -191,6 +198,47 @@ public enum AppUpdateFeed {
         guard architecture == "arm64" || architecture == "x86_64" else { return false }
         let expected = "/\(owner)/\(repo)/releases/download/v\(version)/\(assetName(version: version, architecture: architecture))"
         return url.path == expected
+    }
+
+    /// Latest or `vMAJOR.MINOR.PATCH` manifest on github.com, with no port, user,
+    /// query, or fragment that could retarget the download.
+    public static func isOfficialManifestURL(_ url: URL) -> Bool {
+        guard url.scheme == "https", url.port == nil else { return false }
+        guard url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { return false }
+        guard url.host?.lowercased() == "github.com" else { return false }
+        let latest = "/\(owner)/\(repo)/releases/latest/download/\(manifestName)"
+        if url.path == latest { return true }
+        let name = NSRegularExpression.escapedPattern(for: manifestName)
+        let versioned = #"^/\#(owner)/\#(repo)/releases/download/v\d+\.\d+\.\d+/\#(name)$"#
+        return url.path.range(of: versioned, options: .regularExpression) != nil
+    }
+
+    /// User-facing text for a failed release-feed response. A 429, or a 403
+    /// whose remaining quota is zero, names GitHub's rate limit and the local
+    /// reset time when the reset header is a positive unix timestamp.
+    public static func httpFailureMessage(
+        statusCode: Int,
+        rateLimitRemaining: String?,
+        rateLimitResetUnix: String?,
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> String {
+        let remaining = rateLimitRemaining?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rateLimited = statusCode == 429 || (statusCode == 403 && remaining == "0")
+        if rateLimited {
+            let reset = rateLimitResetUnix?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let reset, let seconds = TimeInterval(reset), seconds > 0 {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.timeZone = timeZone
+                formatter.dateFormat = "HH:mm"
+                formatter.calendar = Calendar(identifier: .gregorian)
+                let timeText = formatter.string(from: Date(timeIntervalSince1970: seconds))
+                return "GitHub API rate limit exceeded (resets at \(timeText)). Try again later or switch proxy node."
+            }
+            return "GitHub API rate limit exceeded. Try again later or switch proxy node."
+        }
+        return "Couldn't check for updates (HTTP \(statusCode)). Check the network and try again."
     }
 
     public static func version(fromTag tag: String) -> String? {

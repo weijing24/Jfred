@@ -62,6 +62,82 @@ struct UpdateSignatureTests {
         #expect(try codesign(UpdateSignature.verifyArguments(appPath: app.path)) == UpdateSignature.requirementNotSatisfiedStatus)
     }
 
+    @Test func officialManifestURLAcceptsLatestAndVersionedPathsOnly() {
+        let latest = AppUpdateFeed.latestManifestURL()
+        #expect(latest.absoluteString == "https://github.com/weijing24/Jfred/releases/latest/download/release-manifest.json")
+        #expect(AppUpdateFeed.manifestName == "release-manifest.json")
+        #expect(AppUpdateFeed.isOfficialManifestURL(latest))
+        #expect(AppUpdateFeed.isOfficialManifestURL(URL(string: "https://GitHub.com/weijing24/Jfred/releases/latest/download/release-manifest.json")!))
+        #expect(AppUpdateFeed.isOfficialManifestURL(URL(string: "https://github.com/weijing24/Jfred/releases/download/v1.2.3/release-manifest.json")!))
+        #expect(AppUpdateFeed.isOfficialManifestURL(URL(string: "https://github.com/weijing24/Jfred/releases/download/v10.0.0/release-manifest.json")!))
+
+        #expect(!AppUpdateFeed.isOfficialManifestURL(URL(string: "http://github.com/weijing24/Jfred/releases/latest/download/release-manifest.json")!))
+        #expect(!AppUpdateFeed.isOfficialManifestURL(URL(string: "https://github.com:443/weijing24/Jfred/releases/latest/download/release-manifest.json")!))
+        #expect(!AppUpdateFeed.isOfficialManifestURL(URL(string: "https://user:secret@github.com/weijing24/Jfred/releases/latest/download/release-manifest.json")!))
+        #expect(!AppUpdateFeed.isOfficialManifestURL(URL(string: "https://github.com/weijing24/Jfred/releases/latest/download/release-manifest.json?raw=1")!))
+        #expect(!AppUpdateFeed.isOfficialManifestURL(URL(string: "https://github.com/weijing24/Jfred/releases/latest/download/release-manifest.json#notes")!))
+        #expect(!AppUpdateFeed.isOfficialManifestURL(URL(string: "https://github.com.evil/weijing24/Jfred/releases/latest/download/release-manifest.json")!))
+        #expect(!AppUpdateFeed.isOfficialManifestURL(URL(string: "https://evilgithub.com/weijing24/Jfred/releases/latest/download/release-manifest.json")!))
+        #expect(!AppUpdateFeed.isOfficialManifestURL(URL(string: "https://objects.githubusercontent.com/weijing24/Jfred/releases/latest/download/release-manifest.json")!))
+        #expect(!AppUpdateFeed.isOfficialManifestURL(URL(string: "https://github.com/other/Jfred/releases/latest/download/release-manifest.json")!))
+        #expect(!AppUpdateFeed.isOfficialManifestURL(URL(string: "https://github.com/weijing24/Jfred/releases/download/v1.2/release-manifest.json")!))
+        #expect(!AppUpdateFeed.isOfficialManifestURL(URL(string: "https://github.com/weijing24/Jfred/releases/download/1.2.3/release-manifest.json")!))
+        #expect(!AppUpdateFeed.isOfficialManifestURL(URL(string: "https://github.com/weijing24/Jfred/releases/download/v1.2.3-beta/release-manifest.json")!))
+        #expect(!AppUpdateFeed.isOfficialManifestURL(URL(string: "https://github.com/weijing24/Jfred/releases/download/V1.2.3/release-manifest.json")!))
+        #expect(!AppUpdateFeed.isOfficialManifestURL(URL(string: "https://github.com/weijing24/Jfred/releases/latest/download/other.json")!))
+    }
+
+    @Test func releaseManifestParsesAsOneGitHubRelease() throws {
+        let sha = String(repeating: "ab", count: 32)
+        let manifest = """
+        [{"tag_name":"v1.2.3","body":"Ship the manifest.","prerelease":false,"draft":false,"assets":[{"name":"Jfred-1.2.3-arm64.dmg","browser_download_url":"https://github.com/weijing24/Jfred/releases/download/v1.2.3/Jfred-1.2.3-arm64.dmg","size":42,"digest":"sha256:\(sha)"}]}]
+        """
+        let catalog = try AppUpdateFeed.parse(Data(manifest.utf8), architecture: "arm64")
+        #expect(catalog.publishedCount == 1)
+        let release = try #require(catalog.releases.first)
+        #expect(release.version == "1.2.3")
+        #expect(release.tag == "v1.2.3")
+        #expect(release.notes == "Ship the manifest.")
+        #expect(!release.prerelease)
+        #expect(release.asset.name == "Jfred-1.2.3-arm64.dmg")
+        #expect(release.asset.byteCount == 42)
+        #expect(release.asset.sha256 == sha)
+        #expect(release.asset.downloadURL.absoluteString == "https://github.com/weijing24/Jfred/releases/download/v1.2.3/Jfred-1.2.3-arm64.dmg")
+    }
+
+    @Test func httpFailureMessageNamesRateLimitsAndOtherStatuses() {
+        let utc = TimeZone(secondsFromGMT: 0)!
+        let reset = "1735693200" // 2025-01-01 01:00:00 UTC
+        let limited = AppUpdateFeed.httpFailureMessage(
+            statusCode: 403,
+            rateLimitRemaining: " 0 ",
+            rateLimitResetUnix: reset,
+            now: Date(timeIntervalSince1970: 1_735_689_600),
+            timeZone: utc
+        )
+        #expect(limited == "GitHub API rate limit exceeded (resets at 01:00). Try again later or switch proxy node.")
+
+        let noReset = AppUpdateFeed.httpFailureMessage(
+            statusCode: 429,
+            rateLimitRemaining: nil,
+            rateLimitResetUnix: nil,
+            now: Date(timeIntervalSince1970: 0),
+            timeZone: utc
+        )
+        #expect(noReset == "GitHub API rate limit exceeded. Try again later or switch proxy node.")
+        #expect(AppUpdateFeed.httpFailureMessage(statusCode: 429, rateLimitRemaining: "0", rateLimitResetUnix: "soon", timeZone: utc) == noReset)
+        #expect(AppUpdateFeed.httpFailureMessage(statusCode: 429, rateLimitRemaining: "0", rateLimitResetUnix: "0", timeZone: utc) == noReset)
+
+        let forbidden = AppUpdateFeed.httpFailureMessage(
+            statusCode: 403,
+            rateLimitRemaining: "12",
+            rateLimitResetUnix: reset,
+            timeZone: utc
+        )
+        #expect(forbidden == "Couldn't check for updates (HTTP 403). Check the network and try again.")
+        #expect(AppUpdateFeed.httpFailureMessage(statusCode: 502, rateLimitRemaining: "0", rateLimitResetUnix: reset, timeZone: utc) == "Couldn't check for updates (HTTP 502). Check the network and try again.")
+    }
+
     private func codesign(_ arguments: [String]) throws -> Int32 {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")

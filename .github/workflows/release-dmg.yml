@@ -150,7 +150,38 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "$tag" -m "$tag"
           git push origin "$tag"
-          gh release create "$tag" "$dmg" \
+          python3 - "$dmg" "$notes" "$tag" "$GITHUB_REPOSITORY" <<'PY'
+          import hashlib
+          import json
+          import os
+          import sys
+
+          dmg, notes_path, tag, repo = sys.argv[1:5]
+          sha256 = hashlib.sha256()
+          with open(dmg, "rb") as handle:
+              for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                  sha256.update(chunk)
+          size = os.path.getsize(dmg)
+          with open(notes_path, encoding="utf-8") as handle:
+              notes_text = handle.read()
+          name = os.path.basename(dmg)
+          manifest = [{
+              "tag_name": tag,
+              "body": notes_text,
+              "prerelease": False,
+              "draft": False,
+              "assets": [{
+                  "name": name,
+                  "browser_download_url": f"https://github.com/{repo}/releases/download/{tag}/{name}",
+                  "size": size,
+                  "digest": f"sha256:{sha256.hexdigest()}",
+              }],
+          }]
+          os.makedirs("dist", exist_ok=True)
+          with open("dist/release-manifest.json", "w", encoding="utf-8") as handle:
+              json.dump(manifest, handle)
+          PY
+          gh release create "$tag" "$dmg" "dist/release-manifest.json" \
             --title "$tag" \
             --notes-file "$notes" \
             --latest
