@@ -190,6 +190,8 @@ enum AppIndexer {
         if preferences.includeSystemApps || preferences.scopeApplications {
             roots.append(("/Applications", 4))
             roots.append(("/System/Applications", 4))
+            // Cryptex copies (Safari) stay searchable when the /Applications symlink is missing.
+            roots.append(("/System/Volumes/Preboot/Cryptexes/App/System/Applications", 4))
         }
         if preferences.includeUserApps {
             roots.append(((NSHomeDirectory() as NSString).appendingPathComponent("Applications"), 4))
@@ -217,21 +219,28 @@ enum AppIndexer {
         var seen = Set<String>()
         var apps: [AppRecord] = []
         for (root, depth) in roots {
-            for app in scan(root: root, maxDepth: depth) where seen.insert(app.path).inserted {
-                apps.append(app)
+            for app in scan(root: root, maxDepth: depth) {
+                let canonical = URL(fileURLWithPath: app.path).resolvingSymlinksInPath().path
+                if seen.insert(canonical).inserted {
+                    apps.append(app)
+                }
             }
         }
-        if preferences.includeSystemApps, let finder = finderRecord(), seen.insert(finder.path).inserted {
-            apps.append(finder)
+        if preferences.includeSystemApps, let finder = finderRecord() {
+            let canonical = URL(fileURLWithPath: finder.path).resolvingSymlinksInPath().path
+            if seen.insert(canonical).inserted {
+                apps.append(finder)
+            }
         }
         return apps.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    private static func scan(root: String, maxDepth: Int) -> [AppRecord] {
+    static func scan(root: String, maxDepth: Int) -> [AppRecord] {
         let rootURL = URL(fileURLWithPath: root)
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: root, isDirectory: &isDir), isDir.boolValue else { return [] }
-        guard let enumerator = FileManager.default.enumerator(at: rootURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return [] }
+        let keys: [URLResourceKey] = [.isHiddenKey, .isSymbolicLinkKey, .isAliasFileKey]
+        guard let enumerator = FileManager.default.enumerator(at: rootURL, includingPropertiesForKeys: keys, options: []) else { return [] }
         let rootCount = rootURL.pathComponents.count
         var results: [AppRecord] = []
         while let url = enumerator.nextObject() as? URL {
@@ -241,7 +250,26 @@ enum AppIndexer {
                 enumerator.skipDescendants()
                 continue
             }
+            if url.lastPathComponent.hasPrefix(".") {
+                enumerator.skipDescendants()
+                continue
+            }
+            let values = try? url.resourceValues(forKeys: Set(keys))
             let ext = url.pathExtension.lowercased()
+            if values?.isHidden == true {
+                let link = values?.isSymbolicLink == true || values?.isAliasFile == true
+                let bundle = ext == "app" || ext == "prefpane"
+                guard bundle && link else {
+                    enumerator.skipDescendants()
+                    continue
+                }
+                let resolved = resolvedBundle(url)
+                let targetHidden = (try? resolved.resourceValues(forKeys: [.isHiddenKey]))?.isHidden == true
+                guard FileManager.default.fileExists(atPath: resolved.path), !targetHidden else {
+                    enumerator.skipDescendants()
+                    continue
+                }
+            }
             if ext == "app" || ext == "prefpane" {
                 let resolved = resolvedBundle(url)
                 var name = FileManager.default.displayName(atPath: resolved.path)
@@ -252,7 +280,9 @@ enum AppIndexer {
                     name = PreferencePaneNames.displayName(for: resolved, fallback: name)
                 }
                 let aliases = bundleAliases(for: resolved, displayName: name)
-                results.append(AppRecord(id: resolved.path, name: name, path: resolved.path, aliases: aliases))
+                let standardRoot = url.path.hasPrefix("/Applications/") || url.path.hasPrefix("/System/Applications/")
+                let recordPath = standardRoot ? url.path : resolved.path
+                results.append(AppRecord(id: recordPath, name: name, path: recordPath, aliases: aliases))
                 enumerator.skipDescendants()
                 continue
             }
@@ -264,24 +294,111 @@ enum AppIndexer {
         return results
     }
 
+    /// Extra names for bundles whose identifier is the stable search key.
+    private static let bundleIdentifierAliases: [String: [String]] = [
+        "com.apple.ScreenSharing": ["VNC"],
+    ]
 
-    private static func bundleAliases(for url: URL, displayName: String) -> [String] {
+    static func bundleAliases(for url: URL, displayName: String) -> [String] {
         var aliases: [String] = []
         let plistURL = url.appendingPathComponent("Contents/Info.plist")
-        if let data = try? Data(contentsOf: plistURL),
-           let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] {
-            for key in ["CFBundleName", "CFBundleDisplayName"] {
-                if let value = plist[key] as? String {
-                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty,
-                       trimmed.caseInsensitiveCompare(displayName) != .orderedSame,
-                       !aliases.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-                        aliases.append(trimmed)
-                    }
-                }
+        let plist = propertyList(at: plistURL) ?? [:]
+        for key in ["CFBundleName", "CFBundleDisplayName"] {
+            if let value = plist[key] as? String {
+                appendAlias(value, to: &aliases, displayName: displayName)
+            }
+        }
+        if let identifier = plist["CFBundleIdentifier"] as? String,
+           let extras = bundleIdentifierAliases[identifier] {
+            for extra in extras {
+                appendAlias(extra, to: &aliases, displayName: displayName)
+            }
+        }
+        if let keywords = plist["MDItemKeywords"] as? String {
+            appendKeywords(keywords, to: &aliases, displayName: displayName)
+        } else if let keywords = plist["MDItemKeywords"] as? [String] {
+            for keyword in keywords {
+                appendKeywords(keyword, to: &aliases, displayName: displayName)
+            }
+        }
+        let loctableURL = url.appendingPathComponent("Contents/Resources/InfoPlist.loctable")
+        if let table = propertyList(at: loctableURL) {
+            var seenLocales = Set<String>()
+            for key in loctableKeys() {
+                let folded = key.lowercased()
+                guard seenLocales.insert(folded).inserted else { continue }
+                guard let entry = localizedEntry(table, key: key),
+                      let keywords = entry["MDItemKeywords"] else { continue }
+                appendKeywords(keywords, to: &aliases, displayName: displayName)
             }
         }
         return Array(matchFields(forName: displayName, aliases: aliases).dropFirst())
+    }
+
+    private static func propertyList(at url: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: url),
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else { return nil }
+        return plist
+    }
+
+    /// Preferred languages, then English and Base. Caps the loctable walk.
+    private static func loctableKeys() -> [String] {
+        var keys: [String] = []
+        func add(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            if !keys.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                keys.append(trimmed)
+            }
+        }
+        for language in Locale.preferredLanguages.prefix(6) {
+            add(language)
+            let pieces = language.split(separator: "-").map(String.init)
+            if let languageCode = pieces.first {
+                add(languageCode)
+            }
+            if pieces.count >= 2 {
+                add(pieces[0] + "-" + pieces[1])
+                add(pieces[0] + "_" + pieces[1])
+            }
+            if pieces.count >= 3 {
+                add(pieces[0] + "_" + pieces[2])
+                add(pieces[0] + "-" + pieces[2])
+            }
+            add(language.replacingOccurrences(of: "-", with: "_"))
+        }
+        for extra in ["en", "en_US", "en-US", "Base"] {
+            add(extra)
+        }
+        return keys
+    }
+
+    private static func localizedEntry(_ table: [String: Any], key: String) -> [String: String]? {
+        let value = table[key] ?? table.first { $0.key.caseInsensitiveCompare(key) == .orderedSame }?.value
+        guard let value else { return nil }
+        if let strings = value as? [String: String] { return strings }
+        if let typed = value as? [String: Any] {
+            var strings: [String: String] = [:]
+            for (entryKey, entryValue) in typed {
+                if let text = entryValue as? String { strings[entryKey] = text }
+            }
+            return strings
+        }
+        return nil
+    }
+
+    private static func appendKeywords(_ raw: String, to aliases: inout [String], displayName: String) {
+        for part in raw.components(separatedBy: CharacterSet(charactersIn: ",，;；")) {
+            appendAlias(part, to: &aliases, displayName: displayName)
+        }
+    }
+
+    private static func appendAlias(_ raw: String, to aliases: inout [String], displayName: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, aliases.count < 32 else { return }
+        guard trimmed.caseInsensitiveCompare(displayName) != .orderedSame else { return }
+        guard !aliases.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) else { return }
+        aliases.append(trimmed)
     }
 
     private static func resolvedBundle(_ url: URL) -> URL {
