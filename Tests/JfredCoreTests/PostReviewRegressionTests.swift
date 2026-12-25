@@ -116,6 +116,56 @@ struct PostReviewRegressionTests {
         #expect(fresh.includesLocalTablesInMain == false)
     }
 
+    @Test func directURLsRankFirstWithExactPayload() {
+        let cases: [(query: String, payload: String, icon: String)] = [
+            ("vnc://10.10.10.10", "vnc://10.10.10.10", "symbol:display"),
+            ("vnc://user@10.10.10.10:5900", "vnc://user@10.10.10.10:5900", "symbol:display"),
+            ("https://example.com/path", "https://example.com/path", "symbol:globe"),
+            ("ssh://root@10.0.0.1", "ssh://root@10.0.0.1", "symbol:terminal"),
+            ("smb://nas.local/share", "smb://nas.local/share", "symbol:externaldrive.connected.to.line.below"),
+            ("mailto:a@b.com", "mailto:a@b.com", "symbol:envelope"),
+            ("www.apple.com", "https://www.apple.com", "symbol:globe"),
+            ("localhost:8080/api", "http://localhost:8080/api", "symbol:globe"),
+        ]
+        for item in cases {
+            let rows = Search.results(for: item.query, context: SearchContext())
+            #expect(rows.first?.kind == "url")
+            #expect(rows.first?.payload == item.payload)
+            #expect(rows.first?.id == "directurl:\(item.payload)")
+            #expect(rows.first?.icon == item.icon)
+        }
+    }
+
+    @Test func bareSchemeListsURLHistoryWithoutADirectRow() {
+        var context = SearchContext()
+        context.preferences.urlHistory = ["vnc://10.10.10.10", "https://example.com"]
+        let rows = Search.results(for: "vnc://", context: context)
+        #expect(!rows.contains { $0.id.hasPrefix("directurl:") })
+        #expect(rows.contains { $0.id == "urlhist:vnc://10.10.10.10" && $0.kind == "url" && $0.payload == "vnc://10.10.10.10" })
+        #expect(!rows.contains { $0.payload == "https://example.com" && $0.id.hasPrefix("urlhist:") })
+    }
+
+    @Test func urlHistoryMatchesHostPrefixNotQueryString() {
+        var context = SearchContext()
+        context.preferences.fallbackMode = "never"
+        context.preferences.urlHistory = [
+            "vnc://10.10.10.10",
+            "https://www.google.com/search?q=saf",
+        ]
+        let host = Search.results(for: "10.10", context: context)
+        #expect(host.contains { $0.id == "urlhist:vnc://10.10.10.10" && $0.payload == "vnc://10.10.10.10" })
+        let queryString = Search.results(for: "saf", context: context)
+        #expect(!queryString.contains { $0.id.hasPrefix("urlhist:") })
+        #expect(!queryString.contains { $0.payload == "https://www.google.com/search?q=saf" })
+    }
+
+    @Test func plainNumbersFilenamesAndBareHostsAreNotDirectURLs() {
+        for query in ["1.5", "README.md", "10.10.10.10"] {
+            let rows = Search.results(for: query, context: SearchContext())
+            #expect(!rows.contains { $0.id.hasPrefix("directurl:") })
+        }
+    }
+
     @Test func archiveCommentWordsAreNotSymlinks() {
         #expect(WorkflowPackage.archiveModeIsSymlink("lrwxr-xr-x"))
         #expect(WorkflowPackage.archiveModeIsSymlink("lrwxrwxrwx"))

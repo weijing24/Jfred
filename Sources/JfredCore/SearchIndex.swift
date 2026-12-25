@@ -58,6 +58,8 @@ public struct SearchIndex: Sendable {
     private(set) var workflows = Section<Workflow, WorkflowEntry>()
     private(set) var links = Section<LinkRecord, [MatchKey]>()
     private(set) var browserHistory = Section<BookmarkRecord, [MatchKey]>()
+    /// Opened URLs. Keys are the full URL and, when present, the part after "://".
+    private(set) var urlHistory = Section<String, [MatchKey]>()
     private(set) var opItems = Section<AppRecord, MatchKey>()
     private(set) var systemKeywordSource: [String: String] = [:]
     /// Custom system command keywords from preferences, by command id.
@@ -88,6 +90,16 @@ public struct SearchIndex: Sendable {
         }
         links.refresh(context.links) { [MatchKey($0.title), MatchKey($0.url)] }
         browserHistory.refresh(context.browserHistory) { [MatchKey($0.title), MatchKey($0.url)] }
+        urlHistory.refresh(context.preferences.urlHistory) { url in
+            var keys = [MatchKey(url)]
+            if let range = url.range(of: "://") {
+                let rest = url[range.upperBound...]
+                if !rest.isEmpty {
+                    keys.append(MatchKey(String(rest)))
+                }
+            }
+            return keys
+        }
         opItems.refresh(context.opItems) { MatchKey($0.name) }
         let custom = context.preferences.systemKeywords
         if custom != systemKeywordSource {
@@ -105,6 +117,7 @@ public struct SearchIndex: Sendable {
             && workflows.isCurrent(context.workflows)
             && links.isCurrent(context.links)
             && browserHistory.isCurrent(context.browserHistory)
+            && urlHistory.isCurrent(context.preferences.urlHistory)
             && opItems.isCurrent(context.opItems)
             && systemKeywordSource == context.preferences.systemKeywords
     }

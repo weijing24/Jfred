@@ -315,6 +315,22 @@ public enum Search {
                 ))
             }
         }
+        let direct = directURL(for: trimmed)
+        if let direct {
+            found.append(make(
+                id: "directurl:\(direct.url)",
+                title: "Open URL ‘\(direct.url)’",
+                subtitle: direct.url,
+                icon: directURLSymbol(forScheme: direct.scheme),
+                kind: "url",
+                payload: direct.url,
+                category: "navigation",
+                score: 2.3
+            ))
+        }
+        if query.folded.count >= 2 {
+            appendURLHistory(&found, directURL: direct?.url, query: query, index: index)
+        }
         appendBrowserHistory(&found, trimmed: trimmed, query: query, context: context, index: index)
 
         let primaryCount = found.filter { $0.tier <= 2 }.count
@@ -564,10 +580,10 @@ public enum Search {
     }
 
     /// `/Applications` apps whose names contain the query, then other apps that contain it,
-    /// then System Settings panes, then remaining matches. Exact web keywords share
-    /// the top band. Tier 3-4 recall stays strictly below every tier 0-2 hit.
+    /// then System Settings panes, then remaining matches. Exact web keywords and
+    /// direct URL launches share the top band. Tier 3-4 recall stays strictly below every tier 0-2 hit.
     private static func rankBand(_ item: SearchResult, foldedQuery: String) -> Int {
-        if item.id.hasPrefix("webkw:") { return 0 }
+        if item.id.hasPrefix("webkw:") || item.id.hasPrefix("directurl:") { return 0 }
         if item.tier >= 3 { return 9 }
         if item.kind == "complete", item.score >= 1.6 { return 1 }
         guard item.kind == "app" else { return item.kind == "settings" ? 2 : 5 }
@@ -902,6 +918,113 @@ extension Search {
             ))
         }
         return rows
+    }
+
+    /// Alfred-style open: a typed URL, `mailto:`, `www.` host, or `localhost:port`.
+    /// Plain numbers, filenames, and a scheme with an empty host stay out.
+    private static func directURL(for trimmed: String) -> (url: String, scheme: String)? {
+        if trimmed.isEmpty || trimmed.contains(where: { $0.isWhitespace || $0.isNewline }) {
+            return nil
+        }
+        if let separator = trimmed.range(of: "://") {
+            let scheme = String(trimmed[..<separator.lowerBound])
+            let rest = trimmed[separator.upperBound...]
+            guard !rest.isEmpty, isRFC3986Scheme(scheme), URL(string: trimmed) != nil else { return nil }
+            return (trimmed, scheme.lowercased())
+        }
+        if trimmed.lowercased().hasPrefix("mailto:") {
+            let body = trimmed.dropFirst("mailto:".count)
+            guard let at = body.firstIndex(of: "@") else { return nil }
+            let user = body[..<at]
+            let host = body[body.index(after: at)...]
+            guard !user.isEmpty, !host.isEmpty, URL(string: trimmed) != nil else { return nil }
+            return (trimmed, "mailto")
+        }
+        if trimmed.lowercased().hasPrefix("www.") {
+            let hostEnd = trimmed.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" || $0 == ":" }) ?? trimmed.endIndex
+            let host = trimmed[..<hostEnd]
+            guard host.filter({ $0 == "." }).count >= 2, let dot = host.lastIndex(of: ".") else { return nil }
+            let tld = host[host.index(after: dot)...]
+            guard tld.count >= 2, tld.allSatisfy({ $0.isLetter }) else { return nil }
+            let url = "https://" + trimmed
+            guard URL(string: url) != nil else { return nil }
+            return (url, "https")
+        }
+        if trimmed.lowercased().hasPrefix("localhost:") {
+            let rest = trimmed.dropFirst("localhost:".count)
+            var digits = ""
+            var index = rest.startIndex
+            while index < rest.endIndex, rest[index].isNumber {
+                digits.append(rest[index])
+                index = rest.index(after: index)
+            }
+            guard let port = Int(digits), (1...65535).contains(port) else { return nil }
+            if index < rest.endIndex {
+                let next = rest[index]
+                guard next == "/" || next == "?" || next == "#" else { return nil }
+            }
+            let url = "http://" + trimmed
+            guard URL(string: url) != nil else { return nil }
+            return (url, "http")
+        }
+        return nil
+    }
+
+    /// RFC 3986 scheme: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
+    private static func isRFC3986Scheme(_ scheme: String) -> Bool {
+        guard let first = scheme.unicodeScalars.first else { return false }
+        let firstValue = first.value
+        guard (65...90).contains(firstValue) || (97...122).contains(firstValue) else { return false }
+        for scalar in scheme.unicodeScalars.dropFirst() {
+            let value = scalar.value
+            let allowed = (65...90).contains(value)
+                || (97...122).contains(value)
+                || (48...57).contains(value)
+                || value == 43 || value == 45 || value == 46
+            if !allowed { return false }
+        }
+        return true
+    }
+
+    private static func directURLSymbol(forScheme scheme: String) -> String {
+        switch scheme.lowercased() {
+        case "vnc", "rdp":
+            return "symbol:display"
+        case "ssh", "telnet":
+            return "symbol:terminal"
+        case "smb", "afp", "ftp", "sftp":
+            return "symbol:externaldrive.connected.to.line.below"
+        case "mailto":
+            return "symbol:envelope"
+        default:
+            return "symbol:globe"
+        }
+    }
+
+    private static func urlScheme(_ url: String) -> String {
+        guard let colon = url.firstIndex(of: ":") else { return "" }
+        return String(url[..<colon]).lowercased()
+    }
+
+    /// Prefix match on the full URL or the host and path after "://".
+    private static func appendURLHistory(_ found: inout [SearchResult], directURL: String?, query: MatchQuery, index: SearchIndex) {
+        for (url, keys) in zip(index.urlHistory.records, index.urlHistory.entries) {
+            if directURL.map({ fold($0) == fold(url) }) == true { continue }
+            guard keys.contains(where: { $0.folded.hasPrefix(query.folded) }) else { continue }
+            let tier = fold(url) == query.folded ? 0 : 1
+            let score = (tier == 0 ? 1.0 : 0.95) - Double(url.count) * 0.0005
+            found.append(make(
+                id: "urlhist:\(url)",
+                title: url,
+                subtitle: "URL History",
+                icon: directURLSymbol(forScheme: urlScheme(url)),
+                kind: "url",
+                payload: url,
+                category: "navigation",
+                score: max(0.5, score),
+                tier: tier
+            ))
+        }
     }
 
     private static func appendBrowserHistory(_ found: inout [SearchResult], trimmed: String, query: MatchQuery, context: SearchContext, index: SearchIndex) {
